@@ -35,7 +35,7 @@ gopage screenshot <url> --out <path>
 gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
 gopage serve --mcp
-gopage extension install|status|uninstall
+gopage extension install [--extension-id <id>]|status|uninstall|pack [--out <zip>]
 ```
 
 `open` remains attached until the browser closes or Ctrl+C is pressed. Browser discovery accepts `GOPAGE_BROWSER_PATH` as an executable override. Without `--profile`, the process uses a temporary profile and removes it on exit; named profiles live under the user's `.gopage/profiles` directory.
@@ -57,6 +57,8 @@ gopage extension install          # writes the extension, registers the host for
 Then once per browser: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the folder the command printed (`%LOCALAPPDATA%\Gopage\extension`). `gopage extension status` shows whether the bridge is connected; `gopage extension uninstall` removes the registration.
 
 How it works: the browser starts Gopage as a native messaging host for the extension (fixed ID `bhmcogofifignjdkapbmhnkagbbebgkg`, the only allowed origin). The host listens on a named pipe restricted to the current OS user; Gopage clients connect to that pipe. The extension drives tabs with `chrome.tabs` and `chrome.debugger`, and the browser shows its "started debugging this browser" bar while a session is attached. Pressing Cancel on that bar ends the session; tabs of a Gopage process that exits are detached automatically. `install` copies the running build into `%LOCALAPPDATA%\Gopage\host\<version>` so the build output is never locked; run it again after updating Gopage: a connected extension reloads itself with the new files.
+
+Store copies of the extension (Chrome Web Store, Edge Add-ons) get their own extension ID. The IDs of the published listings are built into Gopage; for any other copy run `gopage extension install --extension-id <id>` (the ID is shown on the extensions page). `gopage extension pack` writes the zip to upload to a store, see [docs/store-listing.md](docs/store-listing.md). Privacy: [PRIVACY.md](PRIVACY.md).
 
 Limits: browser pages (`chrome://`, the Web Store) cannot be automated; `data:` URLs are rendered into `about:blank`; `file:` URLs need "Allow access to file URLs" on the extension.
 

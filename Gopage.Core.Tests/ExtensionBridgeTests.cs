@@ -135,4 +135,44 @@ public sealed class ExtensionPackagingTests
         foreach(var file in referenced.Distinct())
             Assert.Contains("Gopage.Extension."+file.Replace('/','.'),embedded);
     }
+
+    [Fact]
+    public void StorePackageHasEveryFileAndNoManifestKey()
+    {
+        var zipPath=Path.Combine(Path.GetTempPath(),$"gopage-pack-{Guid.NewGuid():N}.zip");
+        try
+        {
+            ExtensionInstaller.PackForStore(zipPath);
+            using var zip=System.IO.Compression.ZipFile.OpenRead(zipPath);
+            var names=zip.Entries.Select(e=>e.FullName).ToHashSet();
+            Assert.Contains("manifest.json",names);
+            Assert.Contains("background.js",names);
+            Assert.Contains("icons/icon128.png",names);
+            using var manifest=JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+            Assert.False(manifest.RootElement.TryGetProperty("key",out _),"Stores reject a manifest with a key.");
+            Assert.Equal("Gopage Bridge",manifest.RootElement.GetProperty("name").GetString());
+        }
+        finally{File.Delete(zipPath);}
+    }
+
+    [Theory]
+    [InlineData("chrome-extension://bhmcogofifignjdkapbmhnkagbbebgkg/",true)]
+    [InlineData("chrome-extension://bhmcogofifignjdkapbmhnkagbbebgkg",true)]
+    [InlineData("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",false)]
+    [InlineData("https://bhmcogofifignjdkapbmhnkagbbebgkg/",false)]
+    [InlineData("chrome-extension://BHMCOGOFIFIGNJDKAPBMHNKAGBBEBGKG/",false)]
+    public void OnlyKnownExtensionOriginsAreAllowed(string origin,bool allowed)
+    {
+        Assert.Equal(allowed,ExtensionBridge.IsAllowedOrigin(origin));
+    }
+
+    [Theory]
+    [InlineData("bhmcogofifignjdkapbmhnkagbbebgkg",true)]
+    [InlineData("bhmcogofifignjdkapbmhnkagbbebgk",false)]
+    [InlineData("bhmcogofifignjdkapbmhnkagbbebgkz",false)]
+    [InlineData("../../evil/path/aaaaaaaaaaaaaaaa",false)]
+    public void ExtensionIdValidation(string id,bool valid)
+    {
+        Assert.Equal(valid,ExtensionInstaller.IsValidExtensionId(id));
+    }
 }

@@ -28,7 +28,21 @@ public sealed record BridgeTab(int Id,int WindowId,bool Active,string Title,stri
 public sealed class ExtensionBridge:IAsyncDisposable
 {
     public const string HostName="com.gopage.bridge";
+    /// <summary>ID of the unpacked extension, fixed by the <c>key</c> in its manifest.</summary>
     public const string ExtensionId="bhmcogofifignjdkapbmhnkagbbebgkg";
+    /// <summary>
+    /// IDs the Chrome Web Store and Edge Add-ons assigned to the published extension. Stores do not accept the manifest
+    /// <c>key</c>, so a published copy gets its own ID; add it here once the store listing exists.
+    /// </summary>
+    public static readonly IReadOnlyList<string> StoreExtensionIds=[];
+    /// <summary>Every extension ID the native host accepts: the unpacked ID, the store IDs and IDs added with <c>extension install --extension-id</c>.</summary>
+    public static IReadOnlyList<string> AllowedExtensionIds=>[..new[]{ExtensionId}.Concat(StoreExtensionIds).Concat(ExtensionInstaller.ReadExtraExtensionIds()).Distinct(StringComparer.Ordinal)];
+    public static bool IsAllowedOrigin(string origin)
+    {
+        const string prefix="chrome-extension://";
+        var trimmed=origin.TrimEnd('/');
+        return trimmed.StartsWith(prefix,StringComparison.Ordinal)&&AllowedExtensionIds.Contains(trimmed[prefix.Length..],StringComparer.Ordinal);
+    }
     public static readonly Uri Address=new("gopage-extension://bridge/");
     public static string PipeName{get;}="gopage-bridge-"+new string(Environment.UserName.Select(c=>char.IsAsciiLetterOrDigit(c)?char.ToLowerInvariant(c):'_').ToArray());
 
@@ -302,7 +316,7 @@ public sealed class ExtensionBridgeHost
     /// <summary>Entry point when the browser starts Gopage as a native messaging host.</summary>
     public static async Task<int> RunAsync(string origin,CancellationToken ct=default)
     {
-        if(!origin.TrimEnd('/').Equals("chrome-extension://"+ExtensionBridge.ExtensionId,StringComparison.OrdinalIgnoreCase))
+        if(!ExtensionBridge.IsAllowedOrigin(origin))
         {Console.Error.WriteLine($"gopage: refusing native messaging connection from unknown origin '{origin}'.");return 1;}
         var host=new ExtensionBridgeHost(Console.OpenStandardInput(),Console.OpenStandardOutput());
         await host.RunAsync(ct);

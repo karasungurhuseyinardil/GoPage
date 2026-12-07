@@ -38,14 +38,16 @@ var extensionCommand=new Command("extension","Manage the Gopage Bridge browser e
 var extInstall=new Command("install","Write the extension files and register the native messaging host for the current user");
 var extBrowser=new Option<string>("--browser"){Description="chrome, edge, brave, chromium or all",DefaultValueFactory=_=>"all"};
 var extOpen=new Option<bool>("--open"){Description="Open the browser's extensions page and the extension folder afterwards"};
-extInstall.Add(extBrowser);extInstall.Add(extOpen);
+var extId=new Option<string[]>("--extension-id"){Description="Also accept this extension ID (for example a store copy); repeatable, remembered for later installs"};
+extInstall.Add(extBrowser);extInstall.Add(extOpen);extInstall.Add(extId);
 extInstall.SetAction(async p=>
 {
     var choice=(p.GetValue(extBrowser)??"all").ToLowerInvariant();
     BridgeBrowser[] targets=choice switch{"all"=>Enum.GetValues<BridgeBrowser>(),"chrome"=>[BridgeBrowser.Chrome],"edge"=>[BridgeBrowser.Edge],"brave"=>[BridgeBrowser.Brave],"chromium"=>[BridgeBrowser.Chromium],_=>throw new ArgumentException("Browser must be chrome, edge, brave, chromium or all.")};
-    var r=ExtensionInstaller.Install(targets);
+    var r=ExtensionInstaller.Install(targets,p.GetValue(extId));
     Console.WriteLine($"Extension folder : {r.ExtensionDirectory}");
-    Console.WriteLine($"Extension ID     : {r.ExtensionId}");
+    Console.WriteLine($"Extension ID     : {r.ExtensionId} (unpacked)");
+    foreach(var id in r.AllowedExtensionIds.Where(id=>id!=r.ExtensionId))Console.WriteLine($"Also allowed     : {id}");
     Console.WriteLine($"Native host      : {r.HostExecutable}");
     foreach(var reg in r.Registrations)Console.WriteLine($"Registered       : {reg.Browser,-8} {reg.Location}");
     if(await ExtensionBridge.TryConnectAsync() is { } bridge)
@@ -58,7 +60,8 @@ extInstall.SetAction(async p=>
         }
     }
     Console.WriteLine();
-    Console.WriteLine("Load the extension once:");
+    Console.WriteLine("If you installed Gopage Bridge from the Chrome Web Store or Edge Add-ons, it connects on its own (restart the browser if not).");
+    Console.WriteLine("Otherwise load the extension once:");
     Console.WriteLine("  1. Open chrome://extensions (edge://extensions in Edge) and turn on Developer mode.");
     Console.WriteLine($"  2. Click 'Load unpacked' and choose: {r.ExtensionDirectory}");
     Console.WriteLine("  3. Run 'gopage extension status' to confirm the bridge is connected.");
@@ -83,7 +86,11 @@ extStatus.SetAction(async p=>
     Console.WriteLine($"Bridge   : connected, extension {ping.GetProperty("version").GetString()}, {ping.GetProperty("userAgent").GetString()}");
     return 0;
 });
-extensionCommand.Add(extInstall);extensionCommand.Add(extUninstall);extensionCommand.Add(extStatus);root.Add(extensionCommand);
+var extPack=new Command("pack","Write the zip to upload to the Chrome Web Store or Edge Add-ons");
+var extPackOut=new Option<string>("--out"){Description="Zip path",DefaultValueFactory=_=>"gopage-bridge-extension.zip"};
+extPack.Add(extPackOut);
+extPack.SetAction(p=>{Console.WriteLine(ExtensionInstaller.PackForStore(p.GetValue(extPackOut)!));return 0;});
+extensionCommand.Add(extInstall);extensionCommand.Add(extUninstall);extensionCommand.Add(extStatus);extensionCommand.Add(extPack);root.Add(extensionCommand);
 var serve=new Command("serve","Start a server");var mcp=new Option<bool>("--mcp");serve.Add(mcp);serve.SetAction(async p=>{if(!p.GetValue(mcp)){Console.Error.WriteLine("Use: gopage serve --mcp");return 2;}await McpServer.RunAsync();return 0;});root.Add(serve);
 try{return await root.Parse(args).InvokeAsync();}catch(Exception ex){Console.Error.WriteLine($"gopage: {ex.Message}");return 1;}
 

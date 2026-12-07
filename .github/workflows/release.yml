@@ -37,6 +37,10 @@ jobs:
           else
             zip -r ../gopage-${{ github.ref_name }}-${{ matrix.rid }}.zip .
           fi
+      - name: Package store extension
+        if: runner.os == 'Windows'
+        shell: bash
+        run: out/Gopage.Cli.exe extension pack --out gopage-bridge-extension-${{ github.ref_name }}.zip
       - uses: actions/upload-artifact@v4
         with:
           name: gopage-${{ matrix.rid }}

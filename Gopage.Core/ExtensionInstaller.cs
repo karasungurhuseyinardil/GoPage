@@ -1,4 +1,5 @@
-using System.Runtime.Versioning;
+using System.IO.Compression;
+using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -9,7 +10,7 @@ namespace Gopage.Core;
 public enum BridgeBrowser{Chrome,Edge,Brave,Chromium}
 
 public sealed record BridgeRegistration(BridgeBrowser Browser,string Location,bool Registered);
-public sealed record BridgeInstallResult(string ExtensionDirectory,string HostManifestPath,string HostExecutable,string ExtensionId,IReadOnlyList<BridgeRegistration> Registrations);
+public sealed record BridgeInstallResult(string ExtensionDirectory,string HostManifestPath,string HostExecutable,string ExtensionId,IReadOnlyList<string> AllowedExtensionIds,IReadOnlyList<BridgeRegistration> Registrations);
 
 /// <summary>
 /// Installs the Gopage Bridge: writes the embedded extension to disk, copies this Gopage build to a versioned host
@@ -26,10 +27,19 @@ public static class ExtensionInstaller
     public static string ExtensionDirectory=>Path.Combine(RootDirectory,"extension");
     public static string HostRootDirectory=>Path.Combine(RootDirectory,"host");
     public static string WindowsManifestPath=>Path.Combine(RootDirectory,"native-host",ExtensionBridge.HostName+".json");
+    /// <summary>Extension IDs added with <c>--extension-id</c> (for example a store copy whose ID is not built in yet), one per line.</summary>
+    public static string ExtraExtensionIdsPath=>Path.Combine(RootDirectory,"allowed-extension-ids.txt");
 
-    public static BridgeInstallResult Install(IReadOnlyCollection<BridgeBrowser>? browsers=null)
+    public static BridgeInstallResult Install(IReadOnlyCollection<BridgeBrowser>? browsers=null,IEnumerable<string>? extraExtensionIds=null)
     {
         browsers??=Enum.GetValues<BridgeBrowser>();
+        var extra=(extraExtensionIds??[]).Select(id=>id.Trim()).Where(id=>id.Length>0).ToList();
+        foreach(var id in extra)if(!IsValidExtensionId(id))throw new ArgumentException($"'{id}' is not an extension ID (32 letters a-p, shown on the browser's extensions page).");
+        if(extra.Count>0)
+        {
+            Directory.CreateDirectory(RootDirectory);
+            File.WriteAllLines(ExtraExtensionIdsPath,ReadExtraExtensionIds().Concat(extra).Distinct(StringComparer.Ordinal));
+        }
         var extensionDir=WriteExtension();
         var hostExe=CopyHost();
         var manifest=BuildHostManifest(hostExe);
@@ -59,7 +69,7 @@ public static class ExtensionInstaller
                 registrations.Add(new(b,path,true));
             }
         }
-        return new BridgeInstallResult(extensionDir,manifestPath,hostExe,ExtensionBridge.ExtensionId,registrations);
+        return new BridgeInstallResult(extensionDir,manifestPath,hostExe,ExtensionBridge.ExtensionId,ExtensionBridge.AllowedExtensionIds,registrations);
     }
 
     public static void Uninstall()
@@ -70,6 +80,7 @@ public static class ExtensionInstaller
             else TryDelete(UnixManifestPath(b));
         }
         if(OperatingSystem.IsWindows())TryDelete(WindowsManifestPath);
+        TryDelete(ExtraExtensionIdsPath);
         TryDeleteDirectory(ExtensionDirectory);
         if(Directory.Exists(HostRootDirectory))foreach(var d in Directory.GetDirectories(HostRootDirectory))TryDeleteDirectory(d);
     }
@@ -104,6 +115,42 @@ public static class ExtensionInstaller
             resource.CopyTo(file);
         }
         return ExtensionDirectory;
+    }
+
+    public static IReadOnlyList<string> ReadExtraExtensionIds()
+    {
+        try{return File.Exists(ExtraExtensionIdsPath)?[..File.ReadAllLines(ExtraExtensionIdsPath).Select(l=>l.Trim()).Where(IsValidExtensionId)]:[];}
+        catch(IOException){return [];}
+        catch(UnauthorizedAccessException){return [];}
+    }
+
+    public static bool IsValidExtensionId(string id)=>id.Length==32&&id.All(c=>c is >='a' and <='p');
+
+    /// <summary>
+    /// Writes the zip to upload to the Chrome Web Store or Edge Add-ons: the extension files with the manifest's
+    /// <c>key</c> removed, because stores reject it and assign their own ID.
+    /// </summary>
+    public static string PackForStore(string zipPath)
+    {
+        zipPath=Path.GetFullPath(zipPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
+        if(File.Exists(zipPath))File.Delete(zipPath);
+        var assembly=typeof(ExtensionInstaller).Assembly;
+        using var zip=ZipFile.Open(zipPath,ZipArchiveMode.Create);
+        foreach(var name in ExtensionFiles)
+        {
+            using var resource=assembly.GetManifestResourceStream("Gopage.Extension."+name.Replace('/','.'))??throw new InvalidOperationException($"Embedded extension file '{name}' is missing.");
+            using var entry=zip.CreateEntry(name,CompressionLevel.Optimal).Open();
+            if(name=="manifest.json")
+            {
+                var manifest=JsonNode.Parse(resource)!.AsObject();
+                manifest.Remove("key");
+                using var w=new Utf8JsonWriter(entry,new JsonWriterOptions{Indented=true});
+                manifest.WriteTo(w);
+            }
+            else resource.CopyTo(entry);
+        }
+        return zipPath;
     }
 
     /// <summary>Reads the embedded manifest's public key and derives the extension ID the browser will assign.</summary>
@@ -160,7 +207,7 @@ public static class ExtensionInstaller
             w.WriteString("description","Gopage Bridge native messaging host");
             w.WriteString("path",hostExe);
             w.WriteString("type","stdio");
-            w.WriteStartArray("allowed_origins");w.WriteStringValue($"chrome-extension://{ExtensionBridge.ExtensionId}/");w.WriteEndArray();
+            w.WriteStartArray("allowed_origins");foreach(var id in ExtensionBridge.AllowedExtensionIds)w.WriteStringValue($"chrome-extension://{id}/");w.WriteEndArray();
             w.WriteEndObject();
         }
         return System.Text.Encoding.UTF8.GetString(stream.ToArray());
