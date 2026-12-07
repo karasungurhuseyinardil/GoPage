@@ -1,0 +1,179 @@
+using System.CommandLine;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gopage.Core;
+
+// The browser starts Gopage as the Gopage Bridge native messaging host with the extension origin as first argument.
+if(args.Length>0&&args[0].StartsWith("chrome-extension://",StringComparison.OrdinalIgnoreCase))return await ExtensionBridgeHost.RunAsync(args[0]);
+var root=new RootCommand("Gopage: lightweight Chromium automation and MCP server");
+var open=new Command("open","Open a browser at a URL");
+var openUrl=new Argument<string>("url"); var openBrowser=new Option<string>("--browser"){DefaultValueFactory=_=>"chrome"}; var openHeadless=new Option<bool>("--headless"); var profile=new Option<string?>("--profile");
+var openLaunch=new Option<bool>("--launch"){Description="Always launch a new browser instead of using a running one"};var openNewTab=new Option<bool>("--new-tab"){Description="When using a running browser, open a new tab instead of the focused one"};
+open.Add(openUrl);open.Add(openBrowser);open.Add(openHeadless);open.Add(profile);open.Add(openLaunch);open.Add(openNewTab);
+var openAttach=AddAttachOptions(open);
+open.SetAction(async p=>{if(p.GetValue(openAttach.Attach)){await using var attached=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,openAttach));await attached.Cdp.NavigateAsync(p.GetValue(openUrl)!);await attached.Cdp.WaitForLoadAsync();Console.WriteLine($"Attached session {attached.Id} navigated to {p.GetValue(openUrl)}");return 0;}
+    var kind=ParseBrowser(p.GetValue(openBrowser)??"chrome");
+    if(!p.GetValue(openLaunch)&&!p.GetValue(openHeadless)&&string.IsNullOrWhiteSpace(p.GetValue(profile))&&BrowserSessionManager.DefaultAttachMode()!=AttachMode.Never)
+    {
+        if(await ExtensionBridge.TryConnectAsync() is { } bridge)
+        {
+            await using(bridge)
+            {
+                var url=p.GetValue(openUrl)!;
+                var (tab,_)=await bridge.OpenTabAsync(url,p.GetValue(openNewTab),keepDebugger:false);
+                Console.WriteLine($"Opened {url} in the running browser (tab {tab.Id}) through the Gopage Bridge extension");return 0;
+            }
+        }
+        try{await using var running=await GopageBrowser.OpenInRunningBrowserAsync(p.GetValue(openUrl)!,kind,p.GetValue(openNewTab));Console.WriteLine($"Opened {p.GetValue(openUrl)} in the running browser at {running.DebuggerAddress}");return 0;}
+        catch(Exception ex) when(BrowserSessionManager.DefaultAttachMode()==AttachMode.Auto&&ex is not ExtensionBridgeException){Console.Error.WriteLine($"gopage: no running browser to attach to, launching a new one ({ex.Message})");}
+    }
+    using var cancel=new CancellationTokenSource();ConsoleCancelEventHandler handler=(_,e)=>{e.Cancel=true;cancel.Cancel();};Console.CancelKeyPress+=handler;try{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(kind,p.GetValue(openHeadless),p.GetValue(profile),InitialUrl:p.GetValue(openUrl)));Console.WriteLine($"Session {s.Id} opened at {s.DebuggerAddress}; close the browser or press Ctrl+C to exit.");await s.WaitForExitAsync(cancel.Token);return 0;}catch(OperationCanceledException){return 130;}finally{Console.CancelKeyPress-=handler;}}); root.Add(open);
+var screenshot=new Command("screenshot","Capture a page as PNG"); var ssUrl=new Argument<string>("url");var output=new Option<string>("--out"){Required=true};screenshot.Add(ssUrl);screenshot.Add(output);var ssAttach=AddAttachOptions(screenshot);
+screenshot.SetAction(async p=>{if(p.GetValue(ssAttach.Attach)){await using var s=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,ssAttach));if(!HasTabFilter(p,ssAttach)){await s.Cdp.NavigateAsync(p.GetValue(ssUrl)!);await s.Cdp.WaitForLoadAsync();}await File.WriteAllBytesAsync(p.GetValue(output)!,await s.Cdp.ScreenshotAsync());}else{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:p.GetValue(ssUrl)));await s.Cdp.WaitForLoadAsync();await File.WriteAllBytesAsync(p.GetValue(output)!,await s.Cdp.ScreenshotAsync());}Console.WriteLine(Path.GetFullPath(p.GetValue(output)!));return 0;});root.Add(screenshot);
+var eval=new Command("eval","Evaluate JavaScript on a page");var evUrl=new Argument<string>("url");var js=new Option<string>("--js"){Required=true};eval.Add(evUrl);eval.Add(js);var evAttach=AddAttachOptions(eval);
+eval.SetAction(async p=>{if(p.GetValue(evAttach.Attach)){await using var s=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,evAttach));if(!HasTabFilter(p,evAttach)){await s.Cdp.NavigateAsync(p.GetValue(evUrl)!);await s.Cdp.WaitForLoadAsync();}Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}else{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:p.GetValue(evUrl)));await s.Cdp.WaitForLoadAsync();Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}return 0;});root.Add(eval);
+var tabs=new Command("tabs","List page tabs in an existing Chromium browser");var tabsPort=new Option<int?>("--cdp-port");var tabsUrl=new Option<string?>("--cdp-url");tabs.Add(tabsPort);tabs.Add(tabsUrl);
+tabs.SetAction(async p=>{Uri? uri=null;if(!string.IsNullOrWhiteSpace(p.GetValue(tabsUrl))&&!Uri.TryCreate(p.GetValue(tabsUrl),UriKind.Absolute,out uri))throw new ArgumentException("Invalid --cdp-url.");var found=await BrowserSessionManager.ListRunningTabsAsync(uri,p.GetValue(tabsPort));for(var i=0;i<found.Count;i++)Console.WriteLine($"{i+1,3}  {found[i].Id}  {found[i].Title}  {found[i].Url}");return 0;});root.Add(tabs);
+var extensionCommand=new Command("extension","Manage the Gopage Bridge browser extension (controls your open browser without remote debugging)");
+var extInstall=new Command("install","Write the extension files and register the native messaging host for the current user");
+var extBrowser=new Option<string>("--browser"){Description="chrome, edge, brave, chromium or all",DefaultValueFactory=_=>"all"};
+var extOpen=new Option<bool>("--open"){Description="Open the browser's extensions page and the extension folder afterwards"};
+extInstall.Add(extBrowser);extInstall.Add(extOpen);
+extInstall.SetAction(async p=>
+{
+    var choice=(p.GetValue(extBrowser)??"all").ToLowerInvariant();
+    BridgeBrowser[] targets=choice switch{"all"=>Enum.GetValues<BridgeBrowser>(),"chrome"=>[BridgeBrowser.Chrome],"edge"=>[BridgeBrowser.Edge],"brave"=>[BridgeBrowser.Brave],"chromium"=>[BridgeBrowser.Chromium],_=>throw new ArgumentException("Browser must be chrome, edge, brave, chromium or all.")};
+    var r=ExtensionInstaller.Install(targets);
+    Console.WriteLine($"Extension folder : {r.ExtensionDirectory}");
+    Console.WriteLine($"Extension ID     : {r.ExtensionId}");
+    Console.WriteLine($"Native host      : {r.HostExecutable}");
+    foreach(var reg in r.Registrations)Console.WriteLine($"Registered       : {reg.Browser,-8} {reg.Location}");
+    if(await ExtensionBridge.TryConnectAsync() is { } bridge)
+    {
+        await using(bridge)
+        {
+            Console.WriteLine();
+            try{await bridge.RequestAsync("extension.reload");Console.WriteLine("The connected extension was reloaded with the new files.");return 0;}
+            catch(InvalidOperationException){Console.WriteLine("The connected extension is an older version: click Reload on it once in the extensions page.");return 0;}
+        }
+    }
+    Console.WriteLine();
+    Console.WriteLine("Load the extension once:");
+    Console.WriteLine("  1. Open chrome://extensions (edge://extensions in Edge) and turn on Developer mode.");
+    Console.WriteLine($"  2. Click 'Load unpacked' and choose: {r.ExtensionDirectory}");
+    Console.WriteLine("  3. Run 'gopage extension status' to confirm the bridge is connected.");
+    Console.WriteLine("After updating Gopage, run 'gopage extension install' again; a connected extension reloads itself.");
+    if(p.GetValue(extOpen)&&OperatingSystem.IsWindows())
+    {
+        var kind=choice=="edge"?BrowserKind.Edge:choice=="brave"?BrowserKind.Brave:BrowserKind.Chrome;
+        try{System.Diagnostics.Process.Start(new BrowserFinder().Find(kind),kind==BrowserKind.Edge?"edge://extensions":"chrome://extensions")?.Dispose();}catch(Exception ex){Console.Error.WriteLine($"gopage: could not open the browser: {ex.Message}");}
+        System.Diagnostics.Process.Start("explorer.exe",r.ExtensionDirectory)?.Dispose();
+    }
+    return 0;
+});
+var extUninstall=new Command("uninstall","Remove the native messaging registration and the extension files");
+extUninstall.SetAction(p=>{ExtensionInstaller.Uninstall();Console.WriteLine("Gopage Bridge registration removed. Remove the extension from the browser's extensions page as well.");return 0;});
+var extStatus=new Command("status","Show registration and whether the extension is connected");
+extStatus.SetAction(async p=>
+{
+    foreach(var reg in ExtensionInstaller.Status())Console.WriteLine($"{reg.Browser,-8} {(reg.Registered?"registered":"not registered"),-15} {reg.Location}");
+    await using var bridge=await ExtensionBridge.TryConnectAsync(TimeSpan.FromSeconds(2));
+    if(bridge is null){Console.WriteLine("Bridge   : not connected (is the extension loaded and enabled?)");return 1;}
+    var ping=await bridge.PingAsync();
+    Console.WriteLine($"Bridge   : connected, extension {ping.GetProperty("version").GetString()}, {ping.GetProperty("userAgent").GetString()}");
+    return 0;
+});
+extensionCommand.Add(extInstall);extensionCommand.Add(extUninstall);extensionCommand.Add(extStatus);root.Add(extensionCommand);
+var serve=new Command("serve","Start a server");var mcp=new Option<bool>("--mcp");serve.Add(mcp);serve.SetAction(async p=>{if(!p.GetValue(mcp)){Console.Error.WriteLine("Use: gopage serve --mcp");return 2;}await McpServer.RunAsync();return 0;});root.Add(serve);
+try{return await root.Parse(args).InvokeAsync();}catch(Exception ex){Console.Error.WriteLine($"gopage: {ex.Message}");return 1;}
+
+static (Option<bool> Attach,Option<int?> Port,Option<string?> Url,Option<string?> TabUrl,Option<string?> TabTitle,Option<string?> TabId,Option<bool> Reuse) AddAttachOptions(Command command)
+{
+    var attach=new Option<bool>("--attach"){Description="Attach to an existing Chromium browser"};var port=new Option<int?>("--cdp-port");var url=new Option<string?>("--cdp-url");var tabUrl=new Option<string?>("--tab-url");var tabTitle=new Option<string?>("--tab-title");var tabId=new Option<string?>("--tab-id");var reuse=new Option<bool>("--reuse-tab");
+    command.Add(attach);command.Add(port);command.Add(url);command.Add(tabUrl);command.Add(tabTitle);command.Add(tabId);command.Add(reuse);return(attach,port,url,tabUrl,tabTitle,tabId,reuse);
+}
+static BrowserAttachOptions ReadAttachOptions(System.CommandLine.ParseResult p,(Option<bool> Attach,Option<int?> Port,Option<string?> Url,Option<string?> TabUrl,Option<string?> TabTitle,Option<string?> TabId,Option<bool> Reuse) s)
+{
+    Uri? url=null;var raw=p.GetValue(s.Url);if(!string.IsNullOrWhiteSpace(raw)&&!Uri.TryCreate(raw,UriKind.Absolute,out url))throw new ArgumentException("Invalid --cdp-url.");
+    return new BrowserAttachOptions(url,p.GetValue(s.Port),p.GetValue(s.TabUrl),p.GetValue(s.TabTitle),p.GetValue(s.TabId),p.GetValue(s.Reuse));
+}
+static bool HasTabFilter(System.CommandLine.ParseResult p,(Option<bool> Attach,Option<int?> Port,Option<string?> Url,Option<string?> TabUrl,Option<string?> TabTitle,Option<string?> TabId,Option<bool> Reuse) s)=>!string.IsNullOrWhiteSpace(p.GetValue(s.TabUrl))||!string.IsNullOrWhiteSpace(p.GetValue(s.TabTitle))||!string.IsNullOrWhiteSpace(p.GetValue(s.TabId));
+static BrowserKind ParseBrowser(string name)=>name.ToLowerInvariant() switch{"chrome"=>BrowserKind.Chrome,"edge"=>BrowserKind.Edge,"brave"=>BrowserKind.Brave,_=>throw new ArgumentException("Browser must be chrome, edge, or brave.")};
+
+internal sealed record RpcRequest(JsonElement id,string method,JsonElement @params);
+internal sealed record RpcSuccess(string jsonrpc,JsonElement id,JsonElement result);
+internal sealed record McpContent(string type,string text);
+internal sealed record McpResult(McpContent[] content);
+internal sealed record SessionOutput(string sessionId);
+[JsonSerializable(typeof(RpcRequest))][JsonSerializable(typeof(RpcSuccess))][JsonSerializable(typeof(McpResult))][JsonSerializable(typeof(SessionOutput))][JsonSerializable(typeof(string))][JsonSerializable(typeof(CdpTab[]))]
+internal partial class RpcJsonContext:JsonSerializerContext{}
+
+internal static class McpServer
+{
+    public static async Task RunAsync()
+    {
+        await using var manager=new BrowserSessionManager();
+        string? line;
+        // MCP stdio is UTF-8; Console.In would decode with the console code page and mangle non-ASCII text and BOMs.
+        using var input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false),detectEncodingFromByteOrderMarks:true);
+        while((line=await input.ReadLineAsync()) is not null)
+        {
+            try
+            {
+                line=line.TrimStart('﻿');using var doc=JsonDocument.Parse(line);var root=doc.RootElement;var id=root.TryGetProperty("id",out var ident)?ident.Clone():default;var method=root.GetProperty("method").GetString()!;var p=root.TryGetProperty("params",out var parameters)?parameters:default;
+                if(method.StartsWith("notifications/",StringComparison.Ordinal))continue;
+                JsonElement result=method switch
+                {
+                    "initialize"=>Parse("{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"gopage\",\"version\":\"0.1.0\"}}"),
+                    "ping"=>Parse("{}"),
+                    "tools/list"=>Tools,
+                    "tools/call"=>await CallAsync(p,manager),
+                    _=>throw new KeyNotFoundException($"Unknown method '{method}'.")
+                };
+                if(id.ValueKind!=JsonValueKind.Undefined)Write(new RpcSuccess("2.0",id,result));
+            }
+            catch(Exception ex)
+            {
+                try{using var d=JsonDocument.Parse(line.TrimStart('﻿'));if(d.RootElement.TryGetProperty("id",out var id))WriteError(id,$"{ex.GetType().Name}: {ex.Message}");}catch{}
+            }
+        }
+    }
+    private static JsonElement Tools=>Parse("""
+    {"tools":[
+      {"name":"browser_open","description":"Open a URL. By default it uses the user's already running browser (its focused tab) through the Gopage Bridge extension, or through remote debugging if enabled, and launches a new browser otherwise. Closing an attached session only detaches.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"browser":{"type":"string","enum":["chrome","edge","brave"]},"headless":{"type":"boolean","description":"Launch a new headless browser; never attaches."},"attach":{"type":"string","enum":["auto","never","always"],"description":"auto (default): use the running browser if reachable, else launch. never: always launch. always: fail if no running browser."},"newTab":{"type":"boolean","description":"Open a new tab in the running browser instead of reusing the focused tab."}},"required":["url"]}},
+      {"name":"browser_attach","description":"Attach to an existing Chromium browser and select or reuse an open tab. Closing the session only detaches.","inputSchema":{"type":"object","properties":{"cdpPort":{"type":"integer"},"cdpUrl":{"type":"string"},"tabUrl":{"type":"string"},"tabTitle":{"type":"string"},"tabId":{"type":"string"},"reuseTab":{"type":"boolean"}}}},
+      {"name":"browser_list_tabs","description":"List open page tabs in an existing Chromium browser.","inputSchema":{"type":"object","properties":{"cdpPort":{"type":"integer"},"cdpUrl":{"type":"string"}}}},
+      {"name":"browser_navigate","description":"Navigate an open browser session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"url":{"type":"string"}},"required":["sessionId","url"]}},
+      {"name":"browser_eval","description":"Evaluate JavaScript in an open session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"script":{"type":"string"}},"required":["sessionId","script"]}},
+      {"name":"browser_screenshot","description":"Capture a screenshot as a base64 PNG.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
+      {"name":"browser_close","description":"Close a browser session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}}
+    ]}
+    """);
+    private static async Task<JsonElement> CallAsync(JsonElement p,BrowserSessionManager mgr)
+    {
+        var name=p.GetProperty("name").GetString()!;var a=p.GetProperty("arguments");string text;
+        switch(name)
+        {
+            case "browser_open":
+            {var browser=a.TryGetProperty("browser",out var b)?b.GetString():"chrome";var kind=browser switch{"edge"=>BrowserKind.Edge,"brave"=>BrowserKind.Brave,_=>BrowserKind.Chrome};AttachMode? mode=ReadString(a,"attach") switch{"never"=>AttachMode.Never,"always"=>AttachMode.Always,"auto"=>AttachMode.Auto,_=>null};var s=await mgr.OpenAsync(a.GetProperty("url").GetString()!,kind,a.TryGetProperty("headless",out var h)&&h.GetBoolean(),attach:mode,newTab:a.TryGetProperty("newTab",out var nt)&&nt.GetBoolean());text=JsonSerializer.Serialize(new SessionOutput(s.Id),RpcJsonContext.Default.SessionOutput);break;}
+            case "browser_attach":
+            {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");var options=new BrowserAttachOptions(uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null,ReadString(a,"tabUrl"),ReadString(a,"tabTitle"),ReadString(a,"tabId"),a.TryGetProperty("reuseTab",out var rt)&&rt.GetBoolean());var s=await mgr.AttachAsync(options);text=JsonSerializer.Serialize(new SessionOutput(s.Id),RpcJsonContext.Default.SessionOutput);break;}
+            case "browser_list_tabs":
+            {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");var tabs=await BrowserSessionManager.ListRunningTabsAsync(uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null);text=JsonSerializer.Serialize(tabs.ToArray(),RpcJsonContext.Default.CdpTabArray);break;}
+            case "browser_navigate":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);await s.Cdp.NavigateAsync(a.GetProperty("url").GetString()!);await s.Cdp.WaitForLoadAsync();text="Navigation complete";break;}
+            case "browser_eval":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await s.Cdp.EvaluateAsync(a.GetProperty("script").GetString()!)??"null";break;}
+            case "browser_screenshot":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=Convert.ToBase64String(await s.Cdp.ScreenshotAsync());break;}
+            case "browser_close":
+            {await mgr.CloseAsync(a.GetProperty("sessionId").GetString()!);text="Session detached or browser closed";break;}
+            default: throw new KeyNotFoundException($"Unknown tool '{name}'.");
+        }
+        return Parse(JsonSerializer.Serialize(new McpResult(new[]{new McpContent("text",text)}),RpcJsonContext.Default.McpResult));
+    }
+    private static JsonElement Parse(string s)=>JsonDocument.Parse(s).RootElement.Clone();
+    private static string? ReadString(JsonElement e,string name)=>e.TryGetProperty(name,out var value)?value.GetString():null;
+    private static void Write(RpcSuccess response){Console.WriteLine(JsonSerializer.Serialize(response,RpcJsonContext.Default.RpcSuccess));}
+    private static void WriteError(JsonElement id,string message){Console.WriteLine($"{{\"jsonrpc\":\"2.0\",\"id\":{id.GetRawText()},\"error\":{{\"code\":-32603,\"message\":{JsonSerializer.Serialize(message,RpcJsonContext.Default.String)}}}}}");}
+}

@@ -1,0 +1,73 @@
+# Gopage
+
+Gopage is a lightweight .NET 9 Chromium automation CLI and MCP stdio server. The Core project uses the Chrome DevTools Protocol directly over `ClientWebSocket`; the CLI uses `System.CommandLine` and JSON source generation.
+
+## Install
+
+Download the zip for your platform from [Releases](https://github.com/karasungurhuseyinardil/GoPage/releases), extract it, then:
+
+```powershell
+.\Gopage.Cli.exe extension install   # registers the Gopage Bridge and prints the extension folder
+```
+
+Load that folder in `chrome://extensions` (Developer mode, **Load unpacked**). To use Gopage from an AI agent, register it as an MCP server, for example in Claude Code:
+
+```powershell
+claude mcp add gopage --scope user -e GOPAGE_ATTACH=auto '--' C:\path\to\Gopage.Cli.exe serve --mcp
+```
+
+## Build
+
+```powershell
+dotnet build Gopage.sln
+dotnet publish Gopage.Cli/Gopage.Cli.csproj -c Release -r win-x64
+```
+
+Use a matching runtime identifier for macOS or Linux when publishing there.
+
+Native AOT on Windows needs the Visual Studio "Desktop development with C++" workload. If publishing fails with `'vswhere.exe' is not recognized` followed by a `link.exe` error, the shell has `NoDefaultCurrentDirectoryInExePath` set (some tools and agent sandboxes set it); Visual Studio's `VsDevCmd.bat` then cannot run `vswhere.exe` from its own folder. Clear it for that shell (`Remove-Item Env:NoDefaultCurrentDirectoryInExePath`) and publish again.
+
+## Commands
+
+```text
+gopage open <url> [--browser chrome|edge|brave] [--headless] [--profile <name>]
+gopage screenshot <url> --out <path>
+gopage eval <url> --js <expression>
+gopage tabs [--cdp-port <port>] [--cdp-url <url>]
+gopage serve --mcp
+gopage extension install|status|uninstall
+```
+
+`open` remains attached until the browser closes or Ctrl+C is pressed. Browser discovery accepts `GOPAGE_BROWSER_PATH` as an executable override. Without `--profile`, the process uses a temporary profile and removes it on exit; named profiles live under the user's `.gopage/profiles` directory.
+
+`open`, `eval`, and `screenshot` also accept `--attach`, `--cdp-port`, `--cdp-url`, `--tab-url`, `--tab-title`, `--tab-id`, and `--reuse-tab`. `--cdp-url` accepts HTTP(S) or WebSocket URLs. With no port or URL, Gopage checks standard Chrome, Edge, and Brave `DevToolsActivePort` files, then falls back to port 9222. When an explicit tab filter is used, eval and screenshot preserve that selected page; without a filter, their URL argument navigates the newly created or reused tab. Disconnecting an attached session closes only its CDP sockets.
+
+## Using the browser that is already open
+
+`gopage open <url>` and the MCP `browser_open` tool first try the user's running browser. They navigate its focused tab (or a new tab with `--new-tab` / `newTab: true`); when no running browser is reachable they launch a new one as before. Closing an attached session only detaches: the browser and its tabs stay open.
+
+### Gopage Bridge extension (recommended, no remote debugging)
+
+Gopage ships its own browser extension and native messaging host, so the browser never opens a debugging port:
+
+```powershell
+gopage extension install          # writes the extension, registers the host for the current user (Chrome, Edge, Brave, Chromium)
+```
+
+Then once per browser: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the folder the command printed (`%LOCALAPPDATA%\Gopage\extension`). `gopage extension status` shows whether the bridge is connected; `gopage extension uninstall` removes the registration.
+
+How it works: the browser starts Gopage as a native messaging host for the extension (fixed ID `bhmcogofifignjdkapbmhnkagbbebgkg`, the only allowed origin). The host listens on a named pipe restricted to the current OS user; Gopage clients connect to that pipe. The extension drives tabs with `chrome.tabs` and `chrome.debugger`, and the browser shows its "started debugging this browser" bar while a session is attached. Pressing Cancel on that bar ends the session; tabs of a Gopage process that exits are detached automatically. `install` copies the running build into `%LOCALAPPDATA%\Gopage\host\<version>` so the build output is never locked; run it again after updating Gopage: a connected extension reloads itself with the new files.
+
+Limits: browser pages (`chrome://`, the Web Store) cannot be automated; `data:` URLs are rendered into `about:blank`; `file:` URLs need "Allow access to file URLs" on the extension.
+
+### Remote debugging (optional)
+
+If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `--remote-debugging-port=9222 --user-data-dir=<folder>`), Gopage uses it when the extension is not connected. It reads the `DevToolsActivePort` file and works whether or not the browser serves the `/json` HTTP endpoints.
+
+Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
+
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_screenshot`, and `browser_close`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

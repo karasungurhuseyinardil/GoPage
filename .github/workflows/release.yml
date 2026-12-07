@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Publish (Native AOT)
+        run: dotnet publish Gopage.Cli/Gopage.Cli.csproj -c Release -r ${{ matrix.rid }} -o out
+      - name: Package
+        shell: bash
+        run: |
+          rm -f out/*.pdb out/*.dbg
+          cp README.md LICENSE out/
+          cd out
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z a ../gopage-${{ github.ref_name }}-${{ matrix.rid }}.zip .
+          else
+            zip -r ../gopage-${{ github.ref_name }}-${{ matrix.rid }}.zip .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gopage-${{ matrix.rid }}
+          path: gopage-*.zip
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: gopage-*.zip
+          generate_release_notes: true

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Extension\manifest.json" LogicalName="Gopage.Extension.manifest.json" />
+    <EmbeddedResource Include="Extension\background.js" LogicalName="Gopage.Extension.background.js" />
+    <EmbeddedResource Include="Extension\icons\icon16.png" LogicalName="Gopage.Extension.icons.icon16.png" />
+    <EmbeddedResource Include="Extension\icons\icon32.png" LogicalName="Gopage.Extension.icons.icon32.png" />
+    <EmbeddedResource Include="Extension\icons\icon48.png" LogicalName="Gopage.Extension.icons.icon48.png" />
+    <EmbeddedResource Include="Extension\icons\icon128.png" LogicalName="Gopage.Extension.icons.icon128.png" />
+  </ItemGroup>
+
+</Project>

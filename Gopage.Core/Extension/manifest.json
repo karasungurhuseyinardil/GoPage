@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Gopage Bridge",
+  "version": "0.1.0",
+  "description": "Lets the local Gopage automation tool control tabs in this browser through native messaging. No network ports are opened.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtY8d2Qazhjs925pQUZdR/y4gL6gs6tsRWE0c2aNR0eArgGkWUhT3hYL2N0mpK3sPLmmkadmGaYPKS1eeMH5DdiJHX4kc+3df+aUywgtwaMWmSkRcA53i62GqUvmstJxJtLAgce2+3MoJdDrNu1eHRUEk/xlzERXyIwVg9W5FUTJYqJlwHhPrGaFNT2Yp8zqxoAmzQqO3jAdMzvLHTguHTDAZDX8hRVteen3D+NSAr6tvqqWG/IieO2zdQhk7UvhKYJL7qFCY5Yu7lE4ZdZmSzj0AEQbtSX8ideTVdNrXuBpX/ybMhz37aQqOoMUhv98hgvwBhAQmzAoOV49qleg2VwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["debugger", "tabs", "nativeMessaging", "alarms"],
+  "background": { "service_worker": "background.js" },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": {
+    "default_title": "Gopage Bridge",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png" }
+  }
+}
