@@ -34,7 +34,7 @@ public sealed class ExtensionBridge:IAsyncDisposable
     /// IDs the Chrome Web Store and Edge Add-ons assigned to the published extension. Stores do not accept the manifest
     /// <c>key</c>, so a published copy gets its own ID; add it here once the store listing exists.
     /// </summary>
-    public static readonly IReadOnlyList<string> StoreExtensionIds=[];
+    public static readonly IReadOnlyList<string> StoreExtensionIds=["pjebceokdbcfgbdpfpedpgjmhhlgdcbb"]; // Chrome Web Store
     /// <summary>Every extension ID the native host accepts: the unpacked ID, the store IDs and IDs added with <c>extension install --extension-id</c>.</summary>
     public static IReadOnlyList<string> AllowedExtensionIds=>[..new[]{ExtensionId}.Concat(StoreExtensionIds).Concat(ExtensionInstaller.ReadExtraExtensionIds()).Distinct(StringComparer.Ordinal)];
     public static bool IsAllowedOrigin(string origin)
