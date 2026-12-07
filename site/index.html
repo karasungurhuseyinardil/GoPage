@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gopage: let AI agents use the browser you already have open</title>
+  <meta name="description" content="Gopage is a lightweight open-source browser automation CLI and MCP server. Its Gopage Bridge extension lets Claude Code, Antigravity and other agents work in your open Chrome tab, without a remote debugging port.">
+  <meta property="og:title" content="Gopage">
+  <meta property="og:description" content="Let AI agents use the browser you already have open. No remote debugging port.">
+  <meta property="og:image" content="https://karasungurhuseyinardil.github.io/GoPage/assets/screenshot.png">
+  <link rel="icon" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./"><img src="assets/icon128.png" alt="">Gopage</a>
+      <nav>
+        <a href="#how" class="hide-sm">How it works</a>
+        <a href="#install">Install</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/karasungurhuseyinardil/GoPage">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap hero">
+      <h1>Let AI agents use the browser <em>you already have open</em></h1>
+      <p class="lead">Gopage is a lightweight browser automation CLI and MCP server. Its Gopage Bridge extension lets Claude Code, Antigravity and other agents open pages in your own Chrome tab, with your sign-ins, and never opens a remote debugging port.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/karasungurhuseyinardil/GoPage/releases/latest">Download Gopage</a>
+        <a class="btn" href="https://github.com/karasungurhuseyinardil/GoPage">View on GitHub</a>
+      </div>
+      <img class="shot" src="assets/screenshot.png" width="1280" height="800" alt="Chrome showing the Gopage repository with the bar &quot;Gopage Bridge started debugging this browser&quot; and a Cancel button">
+      <p class="caption">While Gopage works in a tab, Chrome shows its debugging bar. Press Cancel to stop at any time.</p>
+    </div>
+
+    <section>
+      <div class="wrap">
+        <h2>Why Gopage</h2>
+        <p class="sub">Browser automation tools usually start a separate, signed-out browser. Gopage works in the one you are using.</p>
+        <div class="grid">
+          <div class="card"><h3>Your tab, your sign-ins</h3><p>Pages open in your focused tab or a new tab of your running browser. No separate profile to log in to again.</p></div>
+          <div class="card"><h3>No debugging port</h3><p>Chrome never listens on a TCP port. The extension talks to Gopage through native messaging and a pipe only your OS account can open.</p></div>
+          <div class="card"><h3>Built for agents</h3><p>An MCP server with open, navigate, evaluate, screenshot and tab tools, for Claude Code, Antigravity and other MCP clients.</p></div>
+          <div class="card"><h3>Small and local</h3><p>One native executable of a few megabytes for Windows, macOS and Linux. No telemetry, nothing sent anywhere.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how">
+      <div class="wrap">
+        <h2>How it works</h2>
+        <p class="sub">Three local pieces, no network service.</p>
+        <div class="grid">
+          <div class="card"><h3>1. Gopage Bridge</h3><p>A browser extension that drives tabs with the <code>chrome.tabs</code> and <code>chrome.debugger</code> APIs.</p></div>
+          <div class="card"><h3>2. Native host</h3><p>The browser starts Gopage as the extension's native messaging host, registered for your user only.</p></div>
+          <div class="card"><h3>3. Your agent</h3><p>The Gopage CLI or MCP server connects to the host over a named pipe restricted to your account.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="wrap">
+        <h2>Install</h2>
+        <p class="sub">About two minutes.</p>
+        <ol class="steps">
+          <li><div><h3>Download Gopage</h3><p>Get the zip for your platform from <a href="https://github.com/karasungurhuseyinardil/GoPage/releases/latest">Releases</a> and extract it.</p></div></li>
+          <li><div><h3>Register the bridge</h3><p>Run once. It registers the native host for your user account and prints the extension folder.</p><pre><code>Gopage.Cli.exe extension install</code></pre></div></li>
+          <li><div><h3>Add the extension</h3><p>Install Gopage Bridge from the Chrome Web Store, or open <code>chrome://extensions</code>, turn on Developer mode and load the printed folder. Then check the connection:</p><pre><code>Gopage.Cli.exe extension status</code></pre></div></li>
+          <li><div><h3>Connect your agent</h3><p>For example, in Claude Code:</p><pre><code>claude mcp add gopage --scope user -e GOPAGE_ATTACH=auto '--' C:\path\to\Gopage.Cli.exe serve --mcp</code></pre></div></li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>Gopage is open source under the MIT license.</span>
+      <span><a href="privacy.html">Privacy policy</a> · <a href="https://github.com/karasungurhuseyinardil/GoPage/issues">Support</a> · <a href="https://github.com/karasungurhuseyinardil/GoPage">GitHub</a></span>
+    </div>
+  </footer>
+</body>
+</html>

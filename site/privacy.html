@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gopage Bridge privacy policy</title>
+  <meta name="description" content="Gopage Bridge collects no data. It only talks to the Gopage program on your own computer.">
+  <link rel="icon" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./"><img src="assets/icon128.png" alt="">Gopage</a>
+      <nav>
+        <a href="./#install">Install</a>
+        <a href="https://github.com/karasungurhuseyinardil/GoPage">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap prose">
+    <h1>Gopage Bridge privacy policy</h1>
+    <p><em>Last updated: December 7, 2026</em></p>
+    <p>Gopage Bridge is a browser extension that lets the Gopage program, running on your own computer, control tabs in your browser. This policy covers the extension and the Gopage native host it talks to.</p>
+
+    <h2>What data is collected</h2>
+    <p>None. Gopage Bridge does not collect, store, sell or send personal data, browsing history, page contents or usage statistics to the developer or to any third party. It contains no analytics and no remote code.</p>
+
+    <h2>How the extension works with your data</h2>
+    <ul>
+      <li>The extension talks only to the Gopage program on the same computer, through the browser's native messaging channel. Gopage then makes that channel available on a named pipe that only your own operating system account can open. No network port is opened.</li>
+      <li>Gopage asks the extension to list tabs, open or switch tabs, navigate them and run Chrome DevTools Protocol commands (such as reading a page title, running a script or taking a screenshot). It does this only when you, or an AI agent you set up, run a Gopage command.</li>
+      <li>The results of these commands (for example a screenshot or a page's text) go only to the Gopage process that asked for them, on your computer. What that program, or an AI agent using it, does with the results is under your control and is not part of this extension.</li>
+      <li>While Gopage controls a tab, the browser shows its "started debugging this browser" bar. Pressing Cancel on that bar stops the session.</li>
+    </ul>
+
+    <h2>Permissions</h2>
+    <table>
+      <tr><th>Permission</th><th>Why it is needed</th></tr>
+      <tr><td><code>debugger</code></td><td>Run DevTools Protocol commands (navigate, evaluate, screenshot) in the tab Gopage controls.</td></tr>
+      <tr><td><code>tabs</code></td><td>List, open, focus and navigate tabs, and find the active tab.</td></tr>
+      <tr><td><code>nativeMessaging</code></td><td>Connect to the Gopage program installed on the same computer.</td></tr>
+      <tr><td><code>alarms</code></td><td>Reconnect to Gopage if the background service worker was stopped.</td></tr>
+    </table>
+
+    <h2>Contact</h2>
+    <p>Questions or concerns: open an issue at <a href="https://github.com/karasungurhuseyinardil/GoPage/issues">github.com/karasungurhuseyinardil/GoPage/issues</a>.</p>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>Gopage is open source under the MIT license.</span>
+      <span><a href="./">Home</a> · <a href="https://github.com/karasungurhuseyinardil/GoPage">GitHub</a></span>
+    </div>
+  </footer>
+</body>
+</html>
