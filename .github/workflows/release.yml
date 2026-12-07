@@ -1,4 +1,4 @@
-name: Release
+﻿name: Release
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          rm -f out/*.pdb out/*.dbg
+          rm -rf out/*.pdb out/*.dbg out/*.dSYM
           cp README.md LICENSE out/
           cd out
           if [ "${{ runner.os }}" = "Windows" ]; then
