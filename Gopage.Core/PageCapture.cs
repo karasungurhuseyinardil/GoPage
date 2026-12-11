@@ -82,7 +82,8 @@ public static class PageCapture
                   e.scrollIntoView({ block: 'center', inline: 'center' });
                   if (e.tagName === 'IMG' && !e.complete)
                     await new Promise((r) => { e.addEventListener('load', r, { once: true }); e.addEventListener('error', r, { once: true }); setTimeout(r, 3000); });
-                  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  // A hidden or covered window never runs animation frames, so do not wait on them forever.
+                  await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
                   const b = e.getBoundingClientRect();
                   return JSON.stringify({ x: b.left + scrollX, y: b.top + scrollY, w: b.width, h: b.height });
                 })()
@@ -96,22 +97,58 @@ public static class PageCapture
         return result;
     }
 
+    // Page.captureScreenshot with captureBeyondViewport hangs while the browser window is not focused or is covered
+    // (Chromium waits for a resized frame that never comes). So capture only what is on screen: scroll each
+    // viewport-sized tile of the area into view, screenshot it, and stitch the tiles together.
     private static async Task<byte[]> CaptureClipAsync(CdpClient cdp,double x,double y,double width,double height,CancellationToken ct)
     {
-        x=Math.Max(0,Math.Floor(x));y=Math.Max(0,Math.Floor(y));
-        width=Math.Min(Math.Ceiling(width),MaxEdge);height=Math.Min(Math.Ceiling(height),MaxEdge);
-        using var stream=new MemoryStream();
-        using(var w=new Utf8JsonWriter(stream))
+        var left=(int)Math.Max(0,Math.Floor(x));
+        var top=(int)Math.Max(0,Math.Floor(y));
+        var w=(int)Math.Min(Math.Ceiling(width),MaxEdge);
+        var h=(int)Math.Min(Math.Ceiling(height),MaxEdge);
+        var view=await EvaluateJsonAsync(cdp,"JSON.stringify({x:scrollX,y:scrollY,w:document.documentElement.clientWidth||innerWidth,h:document.documentElement.clientHeight||innerHeight,r:devicePixelRatio||1})",ct);
+        int startX=(int)view.GetProperty("x").GetDouble(),startY=(int)view.GetProperty("y").GetDouble();
+        int tileW=Math.Max(1,(int)view.GetProperty("w").GetDouble()),tileH=Math.Max(1,(int)view.GetProperty("h").GetDouble());
+
+        if(left>=startX&&top>=startY&&left+w<=startX+tileW&&top+h<=startY+tileH)
+            return await CaptureVisibleAsync(cdp,left,top,w,h,ct);
+
+        // Screenshots come in device pixels, so with display scaling (125 %, 150 %...) a tile is bigger than its CSS size.
+        var ratio=Math.Max(0.1,view.GetProperty("r").GetDouble());
+        if(h*ratio>MaxEdge)h=(int)(MaxEdge/ratio);
+        if(w*ratio>MaxEdge)w=(int)(MaxEdge/ratio);
+        var canvas=new PngImage((int)Math.Round(w*ratio),(int)Math.Round(h*ratio));
+        try
         {
-            w.WriteStartObject();
-            w.WriteString("format","png");
-            w.WriteBoolean("captureBeyondViewport",true);
-            w.WriteStartObject("clip");
-            w.WriteNumber("x",x);w.WriteNumber("y",y);w.WriteNumber("width",width);w.WriteNumber("height",height);w.WriteNumber("scale",1);
-            w.WriteEndObject();
-            w.WriteEndObject();
+            for(var ty=top;ty<top+h;ty+=tileH)
+            for(var tx=left;tx<left+w;tx+=tileW)
+            {
+                var at=await EvaluateJsonAsync(cdp,$$"""
+                    (async () => {
+                      scrollTo({{tx}}, {{ty}});
+                      await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
+                      return JSON.stringify({ x: scrollX, y: scrollY });
+                    })()
+                    """,ct);
+                // Near the end of the page the browser cannot scroll as far as asked; the tile is then lower on screen.
+                int sx=(int)at.GetProperty("x").GetDouble(),sy=(int)at.GetProperty("y").GetDouble();
+                var cw=Math.Min(Math.Min(tileW,left+w-tx),sx+tileW-tx);
+                var ch=Math.Min(Math.Min(tileH,top+h-ty),sy+tileH-ty);
+                if(cw<=0||ch<=0||tx<sx||ty<sy)continue;
+                canvas.Draw(PngImage.Decode(await CaptureVisibleAsync(cdp,tx,ty,cw,ch,ct)),(int)Math.Round((tx-left)*ratio),(int)Math.Round((ty-top)*ratio));
+            }
         }
-        var r=await cdp.SendAsync("Page.captureScreenshot",System.Text.Encoding.UTF8.GetString(stream.ToArray()),ct);
+        finally
+        {
+            await cdp.EvaluateAsync($"scrollTo({startX},{startY})",CancellationToken.None);
+        }
+        return canvas.Encode();
+    }
+
+    private static async Task<byte[]> CaptureVisibleAsync(CdpClient cdp,int x,int y,int width,int height,CancellationToken ct)
+    {
+        var json=$"{{\"format\":\"png\",\"clip\":{{\"x\":{x},\"y\":{y},\"width\":{width},\"height\":{height},\"scale\":1}}}}";
+        var r=await cdp.SendAsync("Page.captureScreenshot",json,ct);
         return Convert.FromBase64String(r.GetProperty("data").GetString()!);
     }
 
