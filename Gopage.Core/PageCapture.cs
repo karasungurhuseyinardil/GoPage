@@ -117,16 +117,36 @@ public static class PageCapture
         var ratio=Math.Max(0.1,view.GetProperty("r").GetDouble());
         if(h*ratio>MaxEdge)h=(int)(MaxEdge/ratio);
         if(w*ratio>MaxEdge)w=(int)(MaxEdge/ratio);
-        var canvas=new PngImage((int)Math.Round(w*ratio),(int)Math.Round(h*ratio));
+        // Tiles are placed where the previous one really ended, not at a rounded position: at fractional ratios a tile
+        // can be a pixel shorter or longer than its CSS size times the ratio, which would leave an empty line between.
+        var canvas=new PngImage((int)Math.Ceiling(w*ratio)+8,(int)Math.Ceiling(h*ratio)+8);
+        int filledWidth=0,rowTop=0;
         try
         {
             for(var ty=top;ty<top+h;ty+=tileH)
+            {
+            int rowLeft=0,rowHeight=0;
             for(var tx=left;tx<left+w;tx+=tileW)
             {
                 var at=await EvaluateJsonAsync(cdp,$$"""
                     (async () => {
+                      const frame = () => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
                       scrollTo({{tx}}, {{ty}});
-                      await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
+                      await frame();
+                      // Fixed and sticky parts (site headers, cookie bars) would repeat over every later tile; hide them
+                      // there, remembering the inline style to restore. The first tile keeps them where they belong.
+                      if ({{(tx==left&&ty==top?"false":"true")}}) {
+                        let hid = 0;
+                        for (const e of document.querySelectorAll('body *')) {
+                          if (e.hasAttribute('data-gopage-hidden')) continue;
+                          const p = getComputedStyle(e).position;
+                          if (p !== 'fixed' && p !== 'sticky') continue;
+                          e.setAttribute('data-gopage-hidden', e.style.getPropertyValue('visibility') + '|' + e.style.getPropertyPriority('visibility'));
+                          e.style.setProperty('visibility', 'hidden', 'important');
+                          hid++;
+                        }
+                        if (hid) await frame();
+                      }
                       return JSON.stringify({ x: scrollX, y: scrollY });
                     })()
                     """,ct);
@@ -135,14 +155,29 @@ public static class PageCapture
                 var cw=Math.Min(Math.Min(tileW,left+w-tx),sx+tileW-tx);
                 var ch=Math.Min(Math.Min(tileH,top+h-ty),sy+tileH-ty);
                 if(cw<=0||ch<=0||tx<sx||ty<sy)continue;
-                canvas.Draw(PngImage.Decode(await CaptureVisibleAsync(cdp,tx,ty,cw,ch,ct)),(int)Math.Round((tx-left)*ratio),(int)Math.Round((ty-top)*ratio));
+                var tile=PngImage.Decode(await CaptureVisibleAsync(cdp,tx,ty,cw,ch,ct));
+                canvas.Draw(tile,rowLeft,rowTop);
+                rowLeft+=tile.Width;
+                rowHeight=Math.Max(rowHeight,tile.Height);
+            }
+            filledWidth=Math.Max(filledWidth,rowLeft);
+            rowTop+=rowHeight;
             }
         }
         finally
         {
-            await cdp.EvaluateAsync($"scrollTo({startX},{startY})",CancellationToken.None);
+            await cdp.EvaluateAsync($$"""
+                (() => {
+                  for (const e of document.querySelectorAll('[data-gopage-hidden]')) {
+                    const [value, priority] = e.getAttribute('data-gopage-hidden').split('|');
+                    if (value) e.style.setProperty('visibility', value, priority); else e.style.removeProperty('visibility');
+                    e.removeAttribute('data-gopage-hidden');
+                  }
+                  scrollTo({{startX}}, {{startY}});
+                })()
+                """,CancellationToken.None);
         }
-        return canvas.Encode();
+        return canvas.Crop(Math.Min(filledWidth,(int)MaxEdge),Math.Min(rowTop,(int)MaxEdge)).Encode();
     }
 
     private static async Task<byte[]> CaptureVisibleAsync(CdpClient cdp,int x,int y,int width,int height,CancellationToken ct)

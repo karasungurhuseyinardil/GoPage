@@ -94,6 +94,15 @@ internal sealed class PngImage
         }
     }
 
+    /// <summary>The top-left <paramref name="width"/> x <paramref name="height"/> pixels as a new image.</summary>
+    public PngImage Crop(int width,int height)
+    {
+        if(width==Width&&height==Height)return this;
+        var result=new PngImage(Math.Max(1,width),Math.Max(1,height));
+        for(var y=0;y<result.Height&&y<Height;y++)Array.Copy(Rgba,y*Width*4,result.Rgba,y*result.Width*4,Math.Min(result.Width,Width)*4);
+        return result;
+    }
+
     public byte[] Encode()
     {
         var stride=Width*4;
