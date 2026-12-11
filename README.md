@@ -31,7 +31,8 @@ Native AOT on Windows needs the Visual Studio "Desktop development with C++" wor
 
 ```text
 gopage open <url> [--browser chrome|edge|brave] [--headless] [--profile <name>]
-gopage screenshot <url> --out <path>
+gopage screenshot <url> --out <path> [--selector <css>] [--full-page]
+gopage capture <url> [--out-dir gopage-capture] [--selector <css>] [--max 10] [--min-size 40]
 gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
 gopage serve --mcp
@@ -68,7 +69,9 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_screenshot`, and `browser_close`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_screenshot`, `browser_capture_elements`, and `browser_close`.
+
+`browser_screenshot` returns the PNG as MCP image content, so the agent sees it. It captures the viewport by default, one element with `selector`, or the whole page with `fullPage: true`, and also writes the file when `path` is given. `browser_capture_elements` finds the visible images, tables, charts (`canvas`, `svg`), figures, videos and iframes on the page (or the elements matching `selector`), skips ones smaller than `minSize` pixels and ones nested in another match, scrolls each into view so lazy images load, and returns one cropped PNG per element with its tag, size, position, label (alt text, caption or aria-label) and source. `gopage capture` does the same from the CLI and saves `element-<n>-<tag>.png` files.
 
 ## License
 

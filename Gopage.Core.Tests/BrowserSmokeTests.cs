@@ -26,6 +26,39 @@ public sealed class BrowserSmokeTests
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task CapturesVisualElementsSkippingTinyAndNestedOnes()
+    {
+        const string svg="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='120'><rect width='160' height='120' fill='blue'/></svg>";
+        var html=$"""
+            <title>capture</title>
+            <img alt="Blue" width="160" height="120" src="{svg}">
+            <img alt="icon" width="16" height="16" src="{svg}">
+            <table><caption>Sales</caption><tr><th>Q</th><th>Revenue</th></tr><tr><td>Q1</td><td>120</td></tr></table>
+            <div style="height:1500px"></div>
+            <figure><img alt="inner" width="200" height="100" src="{svg}"><figcaption>Below the fold</figcaption></figure>
+            """;
+        var browser=await GopageBrowser.OpenAsync(new LaunchOptions(Browser:BrowserKind.Chrome,Headless:true,InitialUrl:"data:text/html;charset=utf-8,"+Uri.EscapeDataString(html)));
+        try
+        {
+            await browser.Cdp.WaitForLoadAsync();
+            var found=await PageCapture.ElementsAsync(browser.Cdp);
+            Assert.Equal(["img","table","figure"],found.Select(e=>e.Tag).ToArray());
+            Assert.Equal("Blue",found[0].Label);
+            Assert.Equal("Sales",found[1].Label);
+            Assert.Equal("Below the fold",found[2].Label);
+            foreach(var e in found)Assert.Equal([0x89,(byte)'P',(byte)'N',(byte)'G'],e.Png[..4]);
+
+            var table=await PageCapture.ElementAsync(browser.Cdp,"table");
+            Assert.Equal("table",table.Tag);
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>PageCapture.ElementAsync(browser.Cdp,".missing"));
+
+            Assert.True((await PageCapture.FullPageAsync(browser.Cdp)).Length>(await PageCapture.ViewportAsync(browser.Cdp)).Length/2);
+        }
+        finally { await browser.DisposeAsync(); }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task AttachingAndDetachingLeavesExistingBrowserRunning()
     {
         var existing=await GopageBrowser.OpenAsync(new LaunchOptions(

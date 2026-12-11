@@ -28,8 +28,37 @@ open.SetAction(async p=>{if(p.GetValue(openAttach.Attach)){await using var attac
         catch(Exception ex) when(BrowserSessionManager.DefaultAttachMode()==AttachMode.Auto&&ex is not ExtensionBridgeException){Console.Error.WriteLine($"gopage: no running browser to attach to, launching a new one ({ex.Message})");}
     }
     using var cancel=new CancellationTokenSource();ConsoleCancelEventHandler handler=(_,e)=>{e.Cancel=true;cancel.Cancel();};Console.CancelKeyPress+=handler;try{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(kind,p.GetValue(openHeadless),p.GetValue(profile),InitialUrl:p.GetValue(openUrl)));Console.WriteLine($"Session {s.Id} opened at {s.DebuggerAddress}; close the browser or press Ctrl+C to exit.");await s.WaitForExitAsync(cancel.Token);return 0;}catch(OperationCanceledException){return 130;}finally{Console.CancelKeyPress-=handler;}}); root.Add(open);
-var screenshot=new Command("screenshot","Capture a page as PNG"); var ssUrl=new Argument<string>("url");var output=new Option<string>("--out"){Required=true};screenshot.Add(ssUrl);screenshot.Add(output);var ssAttach=AddAttachOptions(screenshot);
-screenshot.SetAction(async p=>{if(p.GetValue(ssAttach.Attach)){await using var s=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,ssAttach));if(!HasTabFilter(p,ssAttach)){await s.Cdp.NavigateAsync(p.GetValue(ssUrl)!);await s.Cdp.WaitForLoadAsync();}await File.WriteAllBytesAsync(p.GetValue(output)!,await s.Cdp.ScreenshotAsync());}else{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:p.GetValue(ssUrl)));await s.Cdp.WaitForLoadAsync();await File.WriteAllBytesAsync(p.GetValue(output)!,await s.Cdp.ScreenshotAsync());}Console.WriteLine(Path.GetFullPath(p.GetValue(output)!));return 0;});root.Add(screenshot);
+var screenshot=new Command("screenshot","Capture a page, the whole scrollable page or one element as PNG"); var ssUrl=new Argument<string>("url");var output=new Option<string>("--out"){Required=true};
+var ssSelector=new Option<string?>("--selector"){Description="CSS selector: capture only the first visible matching element (e.g. table, #chart, img.logo)"};var ssFull=new Option<bool>("--full-page"){Description="Capture the whole scrollable page"};
+screenshot.Add(ssUrl);screenshot.Add(output);screenshot.Add(ssSelector);screenshot.Add(ssFull);var ssAttach=AddAttachOptions(screenshot);
+screenshot.SetAction(async p=>
+{
+    await WithPageAsync(p,ssAttach,p.GetValue(ssUrl)!,async cdp=>
+    {
+        var selector=p.GetValue(ssSelector);
+        var png=!string.IsNullOrWhiteSpace(selector)?(await PageCapture.ElementAsync(cdp,selector)).Png:p.GetValue(ssFull)?await PageCapture.FullPageAsync(cdp):await PageCapture.ViewportAsync(cdp);
+        await File.WriteAllBytesAsync(p.GetValue(output)!,png);
+    });
+    Console.WriteLine(Path.GetFullPath(p.GetValue(output)!));return 0;
+});root.Add(screenshot);
+var capture=new Command("capture","Save a PNG of every image, table, chart, SVG, canvas, video and figure on a page");var capUrl=new Argument<string>("url");
+var capOut=new Option<string>("--out-dir"){Description="Folder for the PNG files",DefaultValueFactory=_=>"gopage-capture"};var capSelector=new Option<string?>("--selector"){Description="CSS selector of the elements to capture instead of the visual defaults"};
+var capMax=new Option<int>("--max"){Description="Maximum number of elements (1-50)",DefaultValueFactory=_=>10};var capMin=new Option<int>("--min-size"){Description="Skip elements smaller than this many CSS pixels",DefaultValueFactory=_=>40};
+capture.Add(capUrl);capture.Add(capOut);capture.Add(capSelector);capture.Add(capMax);capture.Add(capMin);var capAttach=AddAttachOptions(capture);
+capture.SetAction(async p=>
+{
+    var dir=Path.GetFullPath(p.GetValue(capOut)!);Directory.CreateDirectory(dir);var count=0;
+    await WithPageAsync(p,capAttach,p.GetValue(capUrl)!,async cdp=>
+    {
+        foreach(var e in await PageCapture.ElementsAsync(cdp,p.GetValue(capSelector),p.GetValue(capMax),p.GetValue(capMin)))
+        {
+            var file=Path.Combine(dir,$"element-{e.Index+1}-{e.Tag}.png");await File.WriteAllBytesAsync(file,e.Png);count++;
+            Console.WriteLine($"{file}  <{e.Tag}> {e.Width:0}x{e.Height:0}{(e.Label.Length>0?$"  \"{e.Label}\"":"")}");
+        }
+    });
+    if(count==0)Console.WriteLine("No matching visible elements found.");
+    return 0;
+});root.Add(capture);
 var eval=new Command("eval","Evaluate JavaScript on a page");var evUrl=new Argument<string>("url");var js=new Option<string>("--js"){Required=true};eval.Add(evUrl);eval.Add(js);var evAttach=AddAttachOptions(eval);
 eval.SetAction(async p=>{if(p.GetValue(evAttach.Attach)){await using var s=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,evAttach));if(!HasTabFilter(p,evAttach)){await s.Cdp.NavigateAsync(p.GetValue(evUrl)!);await s.Cdp.WaitForLoadAsync();}Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}else{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:p.GetValue(evUrl)));await s.Cdp.WaitForLoadAsync();Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}return 0;});root.Add(eval);
 var tabs=new Command("tabs","List page tabs in an existing Chromium browser");var tabsPort=new Option<int?>("--cdp-port");var tabsUrl=new Option<string?>("--cdp-url");tabs.Add(tabsPort);tabs.Add(tabsUrl);
@@ -105,11 +134,23 @@ static BrowserAttachOptions ReadAttachOptions(System.CommandLine.ParseResult p,(
     return new BrowserAttachOptions(url,p.GetValue(s.Port),p.GetValue(s.TabUrl),p.GetValue(s.TabTitle),p.GetValue(s.TabId),p.GetValue(s.Reuse));
 }
 static bool HasTabFilter(System.CommandLine.ParseResult p,(Option<bool> Attach,Option<int?> Port,Option<string?> Url,Option<string?> TabUrl,Option<string?> TabTitle,Option<string?> TabId,Option<bool> Reuse) s)=>!string.IsNullOrWhiteSpace(p.GetValue(s.TabUrl))||!string.IsNullOrWhiteSpace(p.GetValue(s.TabTitle))||!string.IsNullOrWhiteSpace(p.GetValue(s.TabId));
+static async Task WithPageAsync(System.CommandLine.ParseResult p,(Option<bool> Attach,Option<int?> Port,Option<string?> Url,Option<string?> TabUrl,Option<string?> TabTitle,Option<string?> TabId,Option<bool> Reuse) s,string url,Func<CdpClient,Task> action)
+{
+    if(p.GetValue(s.Attach)){await using var session=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,s));if(!HasTabFilter(p,s)){await session.Cdp.NavigateAsync(url);await session.Cdp.WaitForLoadAsync();}await action(session.Cdp);}
+    else{await using var session=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:url));await session.Cdp.WaitForLoadAsync();await action(session.Cdp);}
+}
 static BrowserKind ParseBrowser(string name)=>name.ToLowerInvariant() switch{"chrome"=>BrowserKind.Chrome,"edge"=>BrowserKind.Edge,"brave"=>BrowserKind.Brave,_=>throw new ArgumentException("Browser must be chrome, edge, or brave.")};
 
 internal sealed record RpcRequest(JsonElement id,string method,JsonElement @params);
 internal sealed record RpcSuccess(string jsonrpc,JsonElement id,JsonElement result);
-internal sealed record McpContent(string type,string text);
+internal sealed record McpContent(string type,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? text=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? data=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? mimeType=null)
+{
+    public static McpContent Text(string value)=>new("text",text:value);
+    public static McpContent Png(byte[] png)=>new("image",data:Convert.ToBase64String(png),mimeType:"image/png");
+}
 internal sealed record McpResult(McpContent[] content);
 internal sealed record SessionOutput(string sessionId);
 [JsonSerializable(typeof(RpcRequest))][JsonSerializable(typeof(RpcSuccess))][JsonSerializable(typeof(McpResult))][JsonSerializable(typeof(SessionOutput))][JsonSerializable(typeof(string))][JsonSerializable(typeof(CdpTab[]))]
@@ -152,13 +193,14 @@ internal static class McpServer
       {"name":"browser_list_tabs","description":"List open page tabs in an existing Chromium browser.","inputSchema":{"type":"object","properties":{"cdpPort":{"type":"integer"},"cdpUrl":{"type":"string"}}}},
       {"name":"browser_navigate","description":"Navigate an open browser session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"url":{"type":"string"}},"required":["sessionId","url"]}},
       {"name":"browser_eval","description":"Evaluate JavaScript in an open session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"script":{"type":"string"}},"required":["sessionId","script"]}},
-      {"name":"browser_screenshot","description":"Capture a screenshot as a base64 PNG.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}},
+      {"name":"browser_screenshot","description":"Screenshot the page as a PNG image: the visible area by default, the whole scrollable page with fullPage, or one element with selector (CSS). Optionally also saves it to path.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"selector":{"type":"string","description":"CSS selector; captures the first visible match, e.g. 'table', '#chart', 'img.logo'."},"fullPage":{"type":"boolean","description":"Capture the whole scrollable page instead of the visible area."},"path":{"type":"string","description":"Also write the PNG to this file path."}},"required":["sessionId"]}},
+      {"name":"browser_capture_elements","description":"Find the visual elements on the page (images, tables, charts, SVG, canvas, video, figures, iframes) and return a separate PNG screenshot of each, with its tag, alt text or caption, and source URL. Use selector to capture other elements, e.g. '.card' or 'table.results'.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"selector":{"type":"string","description":"CSS selector of the elements to capture. Default: images, tables, charts, SVG, canvas, video, figures, iframes."},"max":{"type":"integer","description":"Maximum number of elements, 1-50 (default 10)."},"minSize":{"type":"integer","description":"Skip elements narrower or shorter than this many CSS pixels (default 40)."},"outDir":{"type":"string","description":"Also write each PNG into this folder as element-<n>-<tag>.png."}},"required":["sessionId"]}},
       {"name":"browser_close","description":"Close a browser session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}}
     ]}
     """);
     private static async Task<JsonElement> CallAsync(JsonElement p,BrowserSessionManager mgr)
     {
-        var name=p.GetProperty("name").GetString()!;var a=p.GetProperty("arguments");string text;
+        var name=p.GetProperty("name").GetString()!;var a=p.GetProperty("arguments");string text;List<McpContent>? images=null;
         switch(name)
         {
             case "browser_open":
@@ -172,12 +214,39 @@ internal static class McpServer
             case "browser_eval":
             {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await s.Cdp.EvaluateAsync(a.GetProperty("script").GetString()!)??"null";break;}
             case "browser_screenshot":
-            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=Convert.ToBase64String(await s.Cdp.ScreenshotAsync());break;}
+            {
+                var s=mgr.Get(a.GetProperty("sessionId").GetString()!);var selector=ReadString(a,"selector");
+                byte[] png;
+                if(!string.IsNullOrWhiteSpace(selector)){var e=await PageCapture.ElementAsync(s.Cdp,selector);png=e.Png;text=$"Screenshot of <{e.Tag}> matching '{selector}', {e.Width:0}x{e.Height:0} CSS px.";}
+                else if(a.TryGetProperty("fullPage",out var fp)&&fp.GetBoolean()){png=await PageCapture.FullPageAsync(s.Cdp);text="Full-page screenshot.";}
+                else{png=await PageCapture.ViewportAsync(s.Cdp);text="Screenshot of the visible area.";}
+                if(ReadString(a,"path") is {Length:>0} path){path=Path.GetFullPath(path);Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllBytesAsync(path,png);text+=$" Saved to {path}";}
+                images=[McpContent.Png(png)];break;
+            }
+            case "browser_capture_elements":
+            {
+                var s=mgr.Get(a.GetProperty("sessionId").GetString()!);
+                var found=await PageCapture.ElementsAsync(s.Cdp,ReadString(a,"selector"),a.TryGetProperty("max",out var mx)?mx.GetInt32():10,a.TryGetProperty("minSize",out var ms)?ms.GetInt32():40);
+                var outDir=ReadString(a,"outDir") is {Length:>0} d?Path.GetFullPath(d):null;
+                if(outDir is not null)Directory.CreateDirectory(outDir);
+                var lines=new List<string>{found.Count==0?"No matching visible elements found.":$"Captured {found.Count} element(s); the images follow in the same order."};
+                images=[];
+                foreach(var e in found)
+                {
+                    var line=$"{e.Index+1}. <{e.Tag}> {e.Width:0}x{e.Height:0} at ({e.X:0},{e.Y:0})";
+                    if(e.Label.Length>0)line+=$" \"{e.Label}\"";
+                    if(e.Source.Length>0)line+=$" src={e.Source}";
+                    if(outDir is not null){var file=Path.Combine(outDir,$"element-{e.Index+1}-{e.Tag}.png");await File.WriteAllBytesAsync(file,e.Png);line+=$" saved={file}";}
+                    lines.Add(line);images.Add(McpContent.Png(e.Png));
+                }
+                text=string.Join("\n",lines);break;
+            }
             case "browser_close":
             {await mgr.CloseAsync(a.GetProperty("sessionId").GetString()!);text="Session detached or browser closed";break;}
             default: throw new KeyNotFoundException($"Unknown tool '{name}'.");
         }
-        return Parse(JsonSerializer.Serialize(new McpResult(new[]{new McpContent("text",text)}),RpcJsonContext.Default.McpResult));
+        McpContent[] content=[McpContent.Text(text),..(images??[])];
+        return Parse(JsonSerializer.Serialize(new McpResult(content),RpcJsonContext.Default.McpResult));
     }
     private static JsonElement Parse(string s)=>JsonDocument.Parse(s).RootElement.Clone();
     private static string? ReadString(JsonElement e,string name)=>e.TryGetProperty(name,out var value)?value.GetString():null;
