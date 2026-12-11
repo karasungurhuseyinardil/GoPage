@@ -220,8 +220,13 @@ internal static class McpServer
                 if(!string.IsNullOrWhiteSpace(selector)){var e=await PageCapture.ElementAsync(s.Cdp,selector);png=e.Png;text=$"Screenshot of <{e.Tag}> matching '{selector}', {e.Width:0}x{e.Height:0} CSS px.";}
                 else if(a.TryGetProperty("fullPage",out var fp)&&fp.GetBoolean()){png=await PageCapture.FullPageAsync(s.Cdp);text="Full-page screenshot.";}
                 else{png=await PageCapture.ViewportAsync(s.Cdp);text="Screenshot of the visible area.";}
-                if(ReadString(a,"path") is {Length:>0} path){path=Path.GetFullPath(path);Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllBytesAsync(path,png);text+=$" Saved to {path}";}
-                images=[McpContent.Png(png)];break;
+                var path=ReadString(a,"path") is {Length:>0} wanted?Path.GetFullPath(wanted):null;
+                var fit=PageCapture.FitForModel(png);
+                // A model cannot take the full image; keep it on disk so nothing is lost.
+                if(fit.Factor>1)path??=Path.Combine(Path.GetTempPath(),$"gopage-screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+                if(path is not null){Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllBytesAsync(path,png);text+=$" Saved to {path}";}
+                if(fit.Factor>1)text+=$" The image below is shrunk 1/{fit.Factor} to {fit.Width}x{fit.Height} px to fit model limits; the file has full resolution. For detail use selector or browser_capture_elements.";
+                images=[McpContent.Png(fit.Png)];break;
             }
             case "browser_capture_elements":
             {
@@ -237,7 +242,10 @@ internal static class McpServer
                     if(e.Label.Length>0)line+=$" \"{e.Label}\"";
                     if(e.Source.Length>0)line+=$" src={e.Source}";
                     if(outDir is not null){var file=Path.Combine(outDir,$"element-{e.Index+1}-{e.Tag}.png");await File.WriteAllBytesAsync(file,e.Png);line+=$" saved={file}";}
-                    lines.Add(line);images.Add(McpContent.Png(e.Png));
+                    // Keep the whole response a reasonable size: each image gets a share of a 12 MB budget.
+                    var fit=PageCapture.FitForModel(e.Png,maxBytes:Math.Min(3_500_000,12_000_000/found.Count));
+                    if(fit.Factor>1)line+=$" (image shrunk 1/{fit.Factor}{(outDir is null?"; pass outDir for full resolution":"")})";
+                    lines.Add(line);images.Add(McpContent.Png(fit.Png));
                 }
                 text=string.Join("\n",lines);break;
             }

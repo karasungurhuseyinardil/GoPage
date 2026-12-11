@@ -94,6 +94,26 @@ internal sealed class PngImage
         }
     }
 
+    /// <summary>A copy shrunk by an integer <paramref name="factor"/>, each pixel the average of a factor x factor block.</summary>
+    public PngImage Downscale(int factor)
+    {
+        if(factor<=1)return this;
+        var result=new PngImage(Math.Max(1,Width/factor),Math.Max(1,Height/factor));
+        for(var y=0;y<result.Height;y++)
+        for(var x=0;x<result.Width;x++)
+        {
+            int r=0,g=0,b=0,a=0;
+            for(var dy=0;dy<factor;dy++)
+            {
+                var row=((y*factor+dy)*Width+x*factor)*4;
+                for(var dx=0;dx<factor;dx++){r+=Rgba[row];g+=Rgba[row+1];b+=Rgba[row+2];a+=Rgba[row+3];row+=4;}
+            }
+            var n=factor*factor;var o=(y*result.Width+x)*4;
+            result.Rgba[o]=(byte)(r/n);result.Rgba[o+1]=(byte)(g/n);result.Rgba[o+2]=(byte)(b/n);result.Rgba[o+3]=(byte)(a/n);
+        }
+        return result;
+    }
+
     /// <summary>The top-left <paramref name="width"/> x <paramref name="height"/> pixels as a new image.</summary>
     public PngImage Crop(int width,int height)
     {
@@ -107,9 +127,15 @@ internal sealed class PngImage
     {
         var stride=Width*4;
         var raw=new byte[(stride+1)*Height];
-        for(var y=0;y<Height;y++)Array.Copy(Rgba,y*stride,raw,y*(stride+1)+1,stride);
+        for(var y=0;y<Height;y++)
+        {
+            // "Up" filter: screenshots repeat a lot from one row to the next, so the differences compress far better.
+            var o=y*(stride+1);
+            raw[o]=y==0?(byte)0:(byte)2;
+            for(var i=0;i<stride;i++)raw[o+1+i]=(byte)(Rgba[y*stride+i]-(y==0?0:Rgba[(y-1)*stride+i]));
+        }
         using var compressed=new MemoryStream();
-        using(var z=new ZLibStream(compressed,CompressionLevel.Fastest,leaveOpen:true))z.Write(raw);
+        using(var z=new ZLibStream(compressed,CompressionLevel.Optimal,leaveOpen:true))z.Write(raw);
 
         using var png=new MemoryStream();
         png.Write(Signature);

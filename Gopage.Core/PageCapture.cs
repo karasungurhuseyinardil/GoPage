@@ -180,6 +180,25 @@ public static class PageCapture
         return canvas.Crop(Math.Min(filledWidth,(int)MaxEdge),Math.Min(rowTop,(int)MaxEdge)).Encode();
     }
 
+    /// <summary>
+    /// Shrinks <paramref name="png"/> by the smallest integer factor that makes both edges at most
+    /// <paramref name="maxEdge"/> pixels and the file at most <paramref name="maxBytes"/>, the limits models accept for
+    /// one image. Returns the PNG unchanged (factor 1) when it already fits.
+    /// </summary>
+    public static (byte[] Png,int Factor,int Width,int Height) FitForModel(byte[] png,int maxEdge=8000,int maxBytes=3_500_000)
+    {
+        var image=PngImage.Decode(png);
+        var factor=Math.Max(1,(int)Math.Ceiling(Math.Max(image.Width,image.Height)/(double)maxEdge));
+        if(factor==1&&png.Length<=maxBytes)return (png,1,image.Width,image.Height);
+        while(true)
+        {
+            var small=image.Downscale(factor);
+            var bytes=small.Encode();
+            if(bytes.Length<=maxBytes||small.Width<=64||small.Height<=64)return (bytes,factor,small.Width,small.Height);
+            factor++;
+        }
+    }
+
     private static async Task<byte[]> CaptureVisibleAsync(CdpClient cdp,int x,int y,int width,int height,CancellationToken ct)
     {
         var json=$"{{\"format\":\"png\",\"clip\":{{\"x\":{x},\"y\":{y},\"width\":{width},\"height\":{height},\"scale\":1}}}}";
