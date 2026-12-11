@@ -73,6 +73,14 @@ The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `br
 
 `browser_screenshot` returns the PNG as MCP image content, so the agent sees it. It captures the viewport by default, one element with `selector`, or the whole page with `fullPage: true`, and also writes the file when `path` is given. `browser_capture_elements` finds the visible images, tables, charts (`canvas`, `svg`), figures, videos and iframes on the page (or the elements matching `selector`), skips ones smaller than `minSize` pixels and ones nested in another match, scrolls each into view so lazy images load, and returns one cropped PNG per element with its tag, size, position, label (alt text, caption or aria-label) and source. `gopage capture` does the same from the CLI and saves `element-<n>-<tag>.png` files.
 
+How screenshots are taken and what to expect:
+
+- Areas larger than the window (a long table, the full page) are captured in window-sized tiles that are scrolled into view one by one and stitched together. This works even when the browser window is in the background, where Chromium's own beyond-the-viewport capture never answers. Fixed and sticky parts such as site headers are hidden on every tile after the first so they do not repeat, and images are stitched at the screen's scaling (125 %, 150 %...), so they come out sharp.
+- One image is at most 16000 pixels on each side. A longer page is cut there, and the tool says so and how much is missing.
+- Models accept images of at most 8000 pixels per side and a few MB. Larger screenshots are shrunk by a whole factor for the MCP response, and the full-resolution PNG is written to the given `path`, or to `%TEMP%\gopage\screenshots` (copies older than a day are removed). For readable detail use `selector` or `browser_capture_elements` rather than `fullPage`.
+- Capturing scrolls the page and loads lazy images; afterwards the scroll position and the images' lazy loading are put back.
+- Every browser command times out after 60 seconds with an error instead of waiting forever (for example when the window is minimized).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

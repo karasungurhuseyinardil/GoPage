@@ -6,6 +6,12 @@ namespace Gopage.Core;
 /// <summary>One visual element of a page and its PNG screenshot.</summary>
 public sealed record CapturedElement(int Index,string Tag,string Label,string Source,double X,double Y,double Width,double Height,byte[] Png);
 
+/// <summary>A full-page screenshot. Pages taller or wider than one image can hold are cut; <see cref="Truncated"/> tells.</summary>
+public sealed record FullPageShot(byte[] Png,double PageWidth,double PageHeight,double CapturedWidth,double CapturedHeight)
+{
+    public bool Truncated=>CapturedHeight<PageHeight-1||CapturedWidth<PageWidth-1;
+}
+
 /// <summary>
 /// Screenshots of a whole page or of single elements (images, tables, charts, videos...). Uses only
 /// Runtime.evaluate and Page.captureScreenshot with a clip, so it works over the Gopage Bridge extension as well as
@@ -27,11 +33,21 @@ public static class PageCapture
     }
 
     /// <summary>Screenshot of the whole scrollable page.</summary>
-    public static async Task<byte[]> FullPageAsync(CdpClient cdp,CancellationToken ct=default)
+    public static async Task<byte[]> FullPageAsync(CdpClient cdp,CancellationToken ct=default)=>(await FullPageShotAsync(cdp,ct)).Png;
+
+    /// <summary>Screenshot of the whole scrollable page, with the page size and the part that fit in the image.</summary>
+    public static async Task<FullPageShot> FullPageShotAsync(CdpClient cdp,CancellationToken ct=default)
     {
-        await EagerLoadImagesAsync(cdp,ct);
-        var size=await EvaluateJsonAsync(cdp,"JSON.stringify({w:Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth??0),h:Math.max(document.documentElement.scrollHeight,document.body?.scrollHeight??0)})",ct);
-        return await CaptureClipAsync(cdp,0,0,size.GetProperty("w").GetDouble(),size.GetProperty("h").GetDouble(),ct);
+        var state=await SavePageStateAsync(cdp,ct);
+        try
+        {
+            await EagerLoadImagesAsync(cdp,ct);
+            var size=await EvaluateJsonAsync(cdp,"JSON.stringify({w:Math.max(document.documentElement.scrollWidth,document.body?.scrollWidth??0),h:Math.max(document.documentElement.scrollHeight,document.body?.scrollHeight??0),r:devicePixelRatio||1})",ct);
+            double w=size.GetProperty("w").GetDouble(),h=size.GetProperty("h").GetDouble(),limit=MaxEdge/Math.Max(1,size.GetProperty("r").GetDouble());
+            var png=await CaptureClipAsync(cdp,0,0,w,h,ct);
+            return new FullPageShot(png,w,h,Math.Min(w,limit),Math.Min(h,limit));
+        }
+        finally{await RestorePageStateAsync(cdp,state);}
     }
 
     /// <summary>Screenshot of the first element that matches <paramref name="selector"/>.</summary>
@@ -50,6 +66,9 @@ public static class PageCapture
     {
         selector=string.IsNullOrWhiteSpace(selector)?VisualSelector:selector;
         max=Math.Clamp(max,1,50);
+        var state=await SavePageStateAsync(cdp,ct);
+        try
+        {
         await EagerLoadImagesAsync(cdp,ct);
         var script=$$"""
             (() => {
@@ -95,6 +114,30 @@ public static class PageCapture
             result.Add(new CapturedElement(result.Count,items[i].Tag,items[i].Label,items[i].Src,x,y,w,h,png));
         }
         return result;
+        }
+        finally{await RestorePageStateAsync(cdp,state);}
+    }
+
+    // Capturing scrolls the page and switches lazy images to eager; put the user's page back the way it was.
+    private static async Task<(double X,double Y)> SavePageStateAsync(CdpClient cdp,CancellationToken ct)
+    {
+        var at=await EvaluateJsonAsync(cdp,"JSON.stringify({x:scrollX,y:scrollY})",ct);
+        return (at.GetProperty("x").GetDouble(),at.GetProperty("y").GetDouble());
+    }
+
+    private static async Task RestorePageStateAsync(CdpClient cdp,(double X,double Y) state)
+    {
+        try
+        {
+            await cdp.EvaluateAsync($$"""
+                (() => {
+                  for (const i of document.querySelectorAll('img[data-gopage-lazy]')) { i.loading = 'lazy'; i.removeAttribute('data-gopage-lazy'); }
+                  delete window.__gopageCapture;
+                  scrollTo({{state.X.ToString(CultureInfo.InvariantCulture)}}, {{state.Y.ToString(CultureInfo.InvariantCulture)}});
+                })()
+                """,CancellationToken.None);
+        }
+        catch{}
     }
 
     // Page.captureScreenshot with captureBeyondViewport hangs while the browser window is not focused or is covered
@@ -210,7 +253,7 @@ public static class PageCapture
     private static Task EagerLoadImagesAsync(CdpClient cdp,CancellationToken ct)=>cdp.EvaluateAsync("""
         (async () => {
           const lazy = [...document.querySelectorAll('img[loading="lazy"]')];
-          lazy.forEach((i) => { i.loading = 'eager'; });
+          lazy.forEach((i) => { i.setAttribute('data-gopage-lazy', ''); i.loading = 'eager'; });
           await Promise.race([Promise.all(lazy.filter((i) => !i.complete).map((i) => new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }))), new Promise((r) => setTimeout(r, 2500))]);
           return lazy.length;
         })()

@@ -36,7 +36,14 @@ screenshot.SetAction(async p=>
     await WithPageAsync(p,ssAttach,p.GetValue(ssUrl)!,async cdp=>
     {
         var selector=p.GetValue(ssSelector);
-        var png=!string.IsNullOrWhiteSpace(selector)?(await PageCapture.ElementAsync(cdp,selector)).Png:p.GetValue(ssFull)?await PageCapture.FullPageAsync(cdp):await PageCapture.ViewportAsync(cdp);
+        byte[] png;
+        if(!string.IsNullOrWhiteSpace(selector))png=(await PageCapture.ElementAsync(cdp,selector)).Png;
+        else if(p.GetValue(ssFull))
+        {
+            var shot=await PageCapture.FullPageShotAsync(cdp);png=shot.Png;
+            if(shot.Truncated)Console.Error.WriteLine($"gopage: the page is {shot.PageWidth:0}x{shot.PageHeight:0} CSS px; only the top-left {shot.CapturedWidth:0}x{shot.CapturedHeight:0} fit in one image.");
+        }
+        else png=await PageCapture.ViewportAsync(cdp);
         await File.WriteAllBytesAsync(p.GetValue(output)!,png);
     });
     Console.WriteLine(Path.GetFullPath(p.GetValue(output)!));return 0;
@@ -172,7 +179,7 @@ internal static class McpServer
                 if(method.StartsWith("notifications/",StringComparison.Ordinal))continue;
                 JsonElement result=method switch
                 {
-                    "initialize"=>Parse("{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"gopage\",\"version\":\"0.1.0\"}}"),
+                    "initialize"=>Parse("{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"gopage\",\"version\":\"0.1.1\"}}"),
                     "ping"=>Parse("{}"),
                     "tools/list"=>Tools,
                     "tools/call"=>await CallAsync(p,manager),
@@ -218,12 +225,17 @@ internal static class McpServer
                 var s=mgr.Get(a.GetProperty("sessionId").GetString()!);var selector=ReadString(a,"selector");
                 byte[] png;
                 if(!string.IsNullOrWhiteSpace(selector)){var e=await PageCapture.ElementAsync(s.Cdp,selector);png=e.Png;text=$"Screenshot of <{e.Tag}> matching '{selector}', {e.Width:0}x{e.Height:0} CSS px.";}
-                else if(a.TryGetProperty("fullPage",out var fp)&&fp.GetBoolean()){png=await PageCapture.FullPageAsync(s.Cdp);text="Full-page screenshot.";}
+                else if(a.TryGetProperty("fullPage",out var fp)&&fp.GetBoolean())
+                {
+                    var shot=await PageCapture.FullPageShotAsync(s.Cdp);png=shot.Png;
+                    text=$"Full-page screenshot, {shot.PageWidth:0}x{shot.PageHeight:0} CSS px.";
+                    if(shot.Truncated)text+=$" The page is too long for one image: only the top {shot.CapturedHeight:0} CSS px are included. Use selector, browser_capture_elements, or scroll with browser_eval and take viewport screenshots for the rest.";
+                }
                 else{png=await PageCapture.ViewportAsync(s.Cdp);text="Screenshot of the visible area.";}
                 var path=ReadString(a,"path") is {Length:>0} wanted?Path.GetFullPath(wanted):null;
                 var fit=PageCapture.FitForModel(png);
                 // A model cannot take the full image; keep it on disk so nothing is lost.
-                if(fit.Factor>1)path??=Path.Combine(Path.GetTempPath(),$"gopage-screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+                if(fit.Factor>1)path??=NewTempScreenshotPath();
                 if(path is not null){Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllBytesAsync(path,png);text+=$" Saved to {path}";}
                 if(fit.Factor>1)text+=$" The image below is shrunk 1/{fit.Factor} to {fit.Width}x{fit.Height} px to fit model limits; the file has full resolution. For detail use selector or browser_capture_elements.";
                 images=[McpContent.Png(fit.Png)];break;
@@ -255,6 +267,15 @@ internal static class McpServer
         }
         McpContent[] content=[McpContent.Text(text),..(images??[])];
         return Parse(JsonSerializer.Serialize(new McpResult(content),RpcJsonContext.Default.McpResult));
+    }
+    // Full-resolution copies of shrunk screenshots go to %TEMP%\gopage\screenshots; copies older than a day are removed.
+    private static string NewTempScreenshotPath()
+    {
+        var dir=Path.Combine(Path.GetTempPath(),"gopage","screenshots");
+        Directory.CreateDirectory(dir);
+        foreach(var old in Directory.EnumerateFiles(dir,"screenshot-*.png"))
+            try{if(File.GetLastWriteTimeUtc(old)<DateTime.UtcNow.AddDays(-1))File.Delete(old);}catch(IOException){}catch(UnauthorizedAccessException){}
+        return Path.Combine(dir,$"screenshot-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
     }
     private static JsonElement Parse(string s)=>JsonDocument.Parse(s).RootElement.Clone();
     private static string? ReadString(JsonElement e,string name)=>e.TryGetProperty(name,out var value)?value.GetString():null;

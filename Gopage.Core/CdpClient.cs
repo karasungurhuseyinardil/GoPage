@@ -51,8 +51,25 @@ public sealed class CdpClient : IAsyncDisposable
         return CreateSession(r.GetProperty("sessionId").GetString()!);
     }
 
-    public Task<JsonElement> SendAsync(string method, string parameters = "{}", CancellationToken ct = default)
-        => sender is not null ? sender(method, parameters, ct) : owner is not null ? owner.SendCoreAsync(method, parameters, SessionId, ct) : SendCoreAsync(method, parameters, null, ct);
+    /// <summary>
+    /// Longest wait for the answer to one command. Chromium can leave a command unanswered (for example a screenshot
+    /// while the window is minimized); without a limit the caller, such as an MCP tool call, would wait forever.
+    /// </summary>
+    public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    public async Task<JsonElement> SendAsync(string method, string parameters = "{}", CancellationToken ct = default)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(CommandTimeout);
+        try
+        {
+            return await (sender is not null ? sender(method, parameters, limit.Token) : owner is not null ? owner.SendCoreAsync(method, parameters, SessionId, limit.Token) : SendCoreAsync(method, parameters, null, limit.Token));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The browser did not answer {method} within {CommandTimeout.TotalSeconds:0} s. Is the window minimized, or was the tab closed?");
+        }
+    }
 
     private async Task<JsonElement> SendCoreAsync(string method, string parameters, string? sessionId, CancellationToken ct)
     {
@@ -107,7 +124,7 @@ public sealed class CdpClient : IAsyncDisposable
         return r.TryGetProperty("result",out var result)&&result.TryGetProperty("value",out var value)?value.ToString():null;
     }
     public async Task<byte[]> ScreenshotAsync(CancellationToken ct=default)
-    { var r=await SendAsync("Page.captureScreenshot","{\"format\":\"png\",\"captureBeyondViewport\":true}",ct); return Convert.FromBase64String(r.GetProperty("data").GetString()!); }
+    => await PageCapture.FullPageAsync(this,ct);
     public Task<JsonElement> ListTargetsAsync(CancellationToken ct=default)=>SendAsync("Target.getTargets", "{}", ct);
     public Task<JsonElement> CreateTargetAsync(string url,CancellationToken ct=default)=>SendAsync("Target.createTarget",JsonSerializer.Serialize(new CreateTargetParams(url),CdpDomainJsonContext.Default.CreateTargetParams),ct);
     public Task<JsonElement> CloseTargetAsync(string targetId,CancellationToken ct=default)=>SendAsync("Target.closeTarget",JsonSerializer.Serialize(new CloseTargetParams(targetId),CdpDomainJsonContext.Default.CloseTargetParams),ct);

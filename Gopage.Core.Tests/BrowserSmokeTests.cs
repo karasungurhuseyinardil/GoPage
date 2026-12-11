@@ -41,7 +41,10 @@ public sealed class BrowserSmokeTests
         try
         {
             await browser.Cdp.WaitForLoadAsync();
+            await browser.Cdp.EvaluateAsync("scrollTo(0, 120)");
             var found=await PageCapture.ElementsAsync(browser.Cdp);
+            Assert.Equal("120",await browser.Cdp.EvaluateAsync("String(scrollY)"));
+            Assert.Equal("0",await browser.Cdp.EvaluateAsync("String(document.querySelectorAll('[data-gopage-lazy]').length)"));
             Assert.Equal(["img","table","figure"],found.Select(e=>e.Tag).ToArray());
             Assert.Equal("Blue",found[0].Label);
             Assert.Equal("Sales",found[1].Label);
@@ -52,7 +55,11 @@ public sealed class BrowserSmokeTests
             Assert.Equal("table",table.Tag);
             await Assert.ThrowsAsync<InvalidOperationException>(()=>PageCapture.ElementAsync(browser.Cdp,".missing"));
 
-            Assert.True((await PageCapture.FullPageAsync(browser.Cdp)).Length>(await PageCapture.ViewportAsync(browser.Cdp)).Length/2);
+            var full=await PageCapture.FullPageShotAsync(browser.Cdp);
+            Assert.False(full.Truncated);
+            var image=PngImage.Decode(full.Png);
+            Assert.Equal(full.PageHeight,image.Height,0); // headless runs at device pixel ratio 1
+            Assert.True(image.Height>1500);
         }
         finally { await browser.DisposeAsync(); }
     }

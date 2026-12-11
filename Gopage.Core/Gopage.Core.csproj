@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Gopage.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Extension\manifest.json" LogicalName="Gopage.Extension.manifest.json" />
     <EmbeddedResource Include="Extension\background.js" LogicalName="Gopage.Extension.background.js" />
     <EmbeddedResource Include="Extension\icons\icon16.png" LogicalName="Gopage.Extension.icons.icon16.png" />
