@@ -145,66 +145,86 @@ public static class PageCapture
     // viewport-sized tile of the area into view, screenshot it, and stitch the tiles together.
     private static async Task<byte[]> CaptureClipAsync(CdpClient cdp,double x,double y,double width,double height,CancellationToken ct)
     {
-        var left=(int)Math.Max(0,Math.Floor(x));
-        var top=(int)Math.Max(0,Math.Floor(y));
-        var w=(int)Math.Min(Math.Ceiling(width),MaxEdge);
-        var h=(int)Math.Min(Math.Ceiling(height),MaxEdge);
+        var left=Math.Max(0,x);
+        var top=Math.Max(0,y);
+        var w=Math.Min(x<0?width+x:width,MaxEdge);
+        var h=Math.Min(y<0?height+y:height,MaxEdge);
+        if(w<=0||h<=0)return new PngImage(1,1).Encode();
+
         var view=await EvaluateJsonAsync(cdp,"JSON.stringify({x:scrollX,y:scrollY,w:document.documentElement.clientWidth||innerWidth,h:document.documentElement.clientHeight||innerHeight,r:devicePixelRatio||1})",ct);
-        int startX=(int)view.GetProperty("x").GetDouble(),startY=(int)view.GetProperty("y").GetDouble();
-        int tileW=Math.Max(1,(int)view.GetProperty("w").GetDouble()),tileH=Math.Max(1,(int)view.GetProperty("h").GetDouble());
+        var metrics=await GetViewportMetricsAsync(cdp,ct);
+        var zoom=metrics.Zoom;
+        var startX=view.GetProperty("x").GetDouble();
+        var startY=view.GetProperty("y").GetDouble();
+        var tileW=Math.Max(1,metrics.CssWidth>0?Math.Min(view.GetProperty("w").GetDouble(),metrics.CssWidth):view.GetProperty("w").GetDouble());
+        var tileH=Math.Max(1,metrics.CssHeight>0?Math.Min(view.GetProperty("h").GetDouble(),metrics.CssHeight):view.GetProperty("h").GetDouble());
 
         if(left>=startX&&top>=startY&&left+w<=startX+tileW&&top+h<=startY+tileH)
-            return await CaptureVisibleAsync(cdp,left,top,w,h,ct);
+            return await CaptureVisibleAsync(cdp,left,top,w,h,zoom,ct);
 
-        // Screenshots come in device pixels, so with display scaling (125 %, 150 %...) a tile is bigger than its CSS size.
+        // Screenshots come in device pixels, so with display scaling and browser zoom a tile differs from its CSS size.
         var ratio=Math.Max(0.1,view.GetProperty("r").GetDouble());
-        if(h*ratio>MaxEdge)h=(int)(MaxEdge/ratio);
-        if(w*ratio>MaxEdge)w=(int)(MaxEdge/ratio);
+        if(h*ratio>MaxEdge)h=MaxEdge/ratio;
+        if(w*ratio>MaxEdge)w=MaxEdge/ratio;
         // Tiles are placed where the previous one really ended, not at a rounded position: at fractional ratios a tile
         // can be a pixel shorter or longer than its CSS size times the ratio, which would leave an empty line between.
         var canvas=new PngImage((int)Math.Ceiling(w*ratio)+8,(int)Math.Ceiling(h*ratio)+8);
         int filledWidth=0,rowTop=0;
         try
         {
-            for(var ty=top;ty<top+h;ty+=tileH)
+            for(var ty=top;ty<top+h-0.01;)
             {
-            int rowLeft=0,rowHeight=0;
-            for(var tx=left;tx<left+w;tx+=tileW)
-            {
-                var at=await EvaluateJsonAsync(cdp,$$"""
-                    (async () => {
-                      const frame = () => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
-                      scrollTo({{tx}}, {{ty}});
-                      await frame();
-                      // Fixed and sticky parts (site headers, cookie bars) would repeat over every later tile; hide them
-                      // there, remembering the inline style to restore. The first tile keeps them where they belong.
-                      if ({{(tx==left&&ty==top?"false":"true")}}) {
-                        let hid = 0;
-                        for (const e of document.querySelectorAll('body *')) {
-                          if (e.hasAttribute('data-gopage-hidden')) continue;
-                          const p = getComputedStyle(e).position;
-                          if (p !== 'fixed' && p !== 'sticky') continue;
-                          e.setAttribute('data-gopage-hidden', e.style.getPropertyValue('visibility') + '|' + e.style.getPropertyPriority('visibility'));
-                          e.style.setProperty('visibility', 'hidden', 'important');
-                          hid++;
-                        }
-                        if (hid) await frame();
-                      }
-                      return JSON.stringify({ x: scrollX, y: scrollY });
-                    })()
-                    """,ct);
-                // Near the end of the page the browser cannot scroll as far as asked; the tile is then lower on screen.
-                int sx=(int)at.GetProperty("x").GetDouble(),sy=(int)at.GetProperty("y").GetDouble();
-                var cw=Math.Min(Math.Min(tileW,left+w-tx),sx+tileW-tx);
-                var ch=Math.Min(Math.Min(tileH,top+h-ty),sy+tileH-ty);
-                if(cw<=0||ch<=0||tx<sx||ty<sy)continue;
-                var tile=PngImage.Decode(await CaptureVisibleAsync(cdp,tx,ty,cw,ch,ct));
-                canvas.Draw(tile,rowLeft,rowTop);
-                rowLeft+=tile.Width;
-                rowHeight=Math.Max(rowHeight,tile.Height);
-            }
-            filledWidth=Math.Max(filledWidth,rowLeft);
-            rowTop+=rowHeight;
+                int rowLeft=0,rowHeight=0;
+                double rowAdvance=0;
+                for(var tx=left;tx<left+w-0.01;)
+                {
+                    // Under browser zoom scrollTo snaps to device pixels and can land slightly past the target; aim 1 CSS px
+                    // earlier (except at 0) so tx/ty stays inside the visible viewport.
+                    var scrollTargetX=tx<=0?0:Math.Max(0,Math.Floor(tx)-1);
+                    var scrollTargetY=ty<=0?0:Math.Max(0,Math.Floor(ty)-1);
+                    var at=await EvaluateJsonAsync(cdp,$$"""
+                        (async () => {
+                          const frame = () => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
+                          scrollTo({{scrollTargetX.ToString(CultureInfo.InvariantCulture)}}, {{scrollTargetY.ToString(CultureInfo.InvariantCulture)}});
+                          await frame();
+                          // Fixed and sticky parts (site headers, cookie bars) would repeat over every later tile; hide them
+                          // there, remembering the inline style to restore. The first tile keeps them where they belong.
+                          if ({{(tx==left&&ty==top?"false":"true")}}) {
+                            let hid = 0;
+                            for (const e of document.querySelectorAll('body *')) {
+                              if (e.hasAttribute('data-gopage-hidden')) continue;
+                              const p = getComputedStyle(e).position;
+                              if (p !== 'fixed' && p !== 'sticky') continue;
+                              e.setAttribute('data-gopage-hidden', e.style.getPropertyValue('visibility') + '|' + e.style.getPropertyPriority('visibility'));
+                              e.style.setProperty('visibility', 'hidden', 'important');
+                              hid++;
+                            }
+                            if (hid) await frame();
+                          }
+                          return JSON.stringify({ x: scrollX, y: scrollY });
+                        })()
+                        """,ct);
+                    // Near the end of the page the browser cannot scroll as far as asked; the tile is then lower on screen.
+                    var sx=at.GetProperty("x").GetDouble();
+                    var sy=at.GetProperty("y").GetDouble();
+                    var cw=Math.Min(tileW-(tx-sx),left+w-tx);
+                    var ch=Math.Min(tileH-(ty-sy),top+h-ty);
+                    if(cw<0.5||ch<0.5||tx<sx||ty<sy)
+                    {
+                        tx+=Math.Max(1,cw>0?cw:tileW);
+                        rowAdvance=Math.Max(rowAdvance,ch>0?ch:tileH);
+                        continue;
+                    }
+                    var tile=PngImage.Decode(await CaptureVisibleAsync(cdp,tx,ty,cw,ch,zoom,ct));
+                    canvas.Draw(tile,rowLeft,rowTop);
+                    rowLeft+=tile.Width;
+                    rowHeight=Math.Max(rowHeight,tile.Height);
+                    tx+=cw;
+                    rowAdvance=Math.Max(rowAdvance,ch);
+                }
+                filledWidth=Math.Max(filledWidth,rowLeft);
+                rowTop+=rowHeight;
+                ty+=rowAdvance>0?rowAdvance:tileH;
             }
         }
         finally
@@ -216,7 +236,7 @@ public static class PageCapture
                     if (value) e.style.setProperty('visibility', value, priority); else e.style.removeProperty('visibility');
                     e.removeAttribute('data-gopage-hidden');
                   }
-                  scrollTo({{startX}}, {{startY}});
+                  scrollTo({{startX.ToString(CultureInfo.InvariantCulture)}}, {{startY.ToString(CultureInfo.InvariantCulture)}});
                 })()
                 """,CancellationToken.None);
         }
@@ -242,11 +262,30 @@ public static class PageCapture
         }
     }
 
-    private static async Task<byte[]> CaptureVisibleAsync(CdpClient cdp,int x,int y,int width,int height,CancellationToken ct)
+    private static async Task<byte[]> CaptureVisibleAsync(CdpClient cdp,double x,double y,double width,double height,double zoom,CancellationToken ct)
     {
-        var json=$"{{\"format\":\"png\",\"clip\":{{\"x\":{x},\"y\":{y},\"width\":{width},\"height\":{height},\"scale\":1}}}}";
+        // Page.captureScreenshot clip expects device-independent pixels (CSS pixels multiplied by browser zoom),
+        // while DOM coordinates and scroll offsets are in CSS pixels.
+        var json=string.Create(CultureInfo.InvariantCulture,$"{{\"format\":\"png\",\"clip\":{{\"x\":{x*zoom},\"y\":{y*zoom},\"width\":{width*zoom},\"height\":{height*zoom},\"scale\":1}}}}");
         var r=await cdp.SendAsync("Page.captureScreenshot",json,ct);
         return Convert.FromBase64String(r.GetProperty("data").GetString()!);
+    }
+
+    private static async Task<(double Zoom,double CssWidth,double CssHeight)> GetViewportMetricsAsync(CdpClient cdp,CancellationToken ct)
+    {
+        try
+        {
+            var metrics=await cdp.SendAsync("Page.getLayoutMetrics","{}",ct);
+            if(metrics.TryGetProperty("cssVisualViewport",out var cvv))
+            {
+                var zoom=cvv.TryGetProperty("zoom",out var z)&&z.TryGetDouble(out var zv)&&zv>0?zv:1;
+                var w=cvv.TryGetProperty("clientWidth",out var cw)&&cw.TryGetDouble(out var cwv)&&cwv>0?cwv:0;
+                var h=cvv.TryGetProperty("clientHeight",out var ch)&&ch.TryGetDouble(out var chv)&&chv>0?chv:0;
+                return (zoom,w,h);
+            }
+        }
+        catch{}
+        return (1,0,0);
     }
 
     // Lazy images below the fold have no size until loaded; switch them to eager and give them a moment.
