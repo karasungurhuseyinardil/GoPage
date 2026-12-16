@@ -5,6 +5,8 @@ using Gopage.Core;
 
 // The browser starts Gopage as the Gopage Bridge native messaging host with the extension origin as first argument.
 if(args.Length>0&&args[0].StartsWith("chrome-extension://",StringComparison.OrdinalIgnoreCase))return await ExtensionBridgeHost.RunAsync(args[0]);
+// Page text, titles and URLs can be in any script; the Windows console code page would turn them into question marks.
+try{Console.OutputEncoding=new System.Text.UTF8Encoding(false);}catch(IOException){}
 var root=new RootCommand("Gopage: lightweight Chromium automation and MCP server");
 var open=new Command("open","Open a browser at a URL");
 var openUrl=new Argument<string>("url"); var openBrowser=new Option<string>("--browser"){DefaultValueFactory=_=>"chrome"}; var openHeadless=new Option<bool>("--headless"); var profile=new Option<string?>("--profile");
@@ -66,6 +68,8 @@ capture.SetAction(async p=>
     if(count==0)Console.WriteLine("No matching visible elements found.");
     return 0;
 });root.Add(capture);
+var snapshot=new Command("snapshot","Print a page as text with references to its links, buttons and form fields");var snUrl=new Argument<string>("url");var snMax=new Option<int>("--max-chars"){DefaultValueFactory=_=>20000};snapshot.Add(snUrl);snapshot.Add(snMax);var snAttach=AddAttachOptions(snapshot);
+snapshot.SetAction(async p=>{await WithPageAsync(p,snAttach,p.GetValue(snUrl)!,async cdp=>Console.WriteLine(await PageInteraction.SnapshotAsync(cdp,p.GetValue(snMax))));return 0;});root.Add(snapshot);
 var eval=new Command("eval","Evaluate JavaScript on a page");var evUrl=new Argument<string>("url");var js=new Option<string>("--js"){Required=true};eval.Add(evUrl);eval.Add(js);var evAttach=AddAttachOptions(eval);
 eval.SetAction(async p=>{if(p.GetValue(evAttach.Attach)){await using var s=await new BrowserAttacher().AttachAsync(ReadAttachOptions(p,evAttach));if(!HasTabFilter(p,evAttach)){await s.Cdp.NavigateAsync(p.GetValue(evUrl)!);await s.Cdp.WaitForLoadAsync();}Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}else{await using var s=await GopageBrowser.OpenAsync(new LaunchOptions(InitialUrl:p.GetValue(evUrl)));await s.Cdp.WaitForLoadAsync();Console.WriteLine(await s.Cdp.EvaluateAsync(p.GetValue(js)!));}return 0;});root.Add(eval);
 var tabs=new Command("tabs","List page tabs in an existing Chromium browser");var tabsPort=new Option<int?>("--cdp-port");var tabsUrl=new Option<string?>("--cdp-url");tabs.Add(tabsPort);tabs.Add(tabsUrl);
@@ -202,6 +206,11 @@ internal static class McpServer
       {"name":"browser_eval","description":"Evaluate JavaScript in an open session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"script":{"type":"string"}},"required":["sessionId","script"]}},
       {"name":"browser_screenshot","description":"Screenshot the page as a PNG image: the visible area by default, the whole scrollable page with fullPage, or one element with selector (CSS). Optionally also saves it to path.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"selector":{"type":"string","description":"CSS selector; captures the first visible match, e.g. 'table', '#chart', 'img.logo'."},"fullPage":{"type":"boolean","description":"Capture the whole scrollable page instead of the visible area."},"path":{"type":"string","description":"Also write the PNG to this file path."}},"required":["sessionId"]}},
       {"name":"browser_capture_elements","description":"Find the visual elements on the page (images, tables, charts, SVG, canvas, video, figures, iframes) and return a separate PNG screenshot of each, with its tag, alt text or caption, and source URL. Use selector to capture other elements, e.g. '.card' or 'table.results'.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"selector":{"type":"string","description":"CSS selector of the elements to capture. Default: images, tables, charts, SVG, canvas, video, figures, iframes."},"max":{"type":"integer","description":"Maximum number of elements, 1-50 (default 10)."},"minSize":{"type":"integer","description":"Skip elements narrower or shorter than this many CSS pixels (default 40)."},"outDir":{"type":"string","description":"Also write each PNG into this folder as element-<n>-<tag>.png."}},"required":["sessionId"]}},
+      {"name":"browser_snapshot","description":"Read the page as compact text: title, URL, headings, text, and every link, button and form field with a reference like [e12]. Use the references with browser_click and browser_type. Take a new snapshot after the page changes; old references then stop working.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"maxChars":{"type":"integer","description":"Longest snapshot in characters, 1000-200000 (default 20000)."}},"required":["sessionId"]}},
+      {"name":"browser_click","description":"Click an element with a real mouse click at its centre, after scrolling it into view. target is a snapshot reference (e12) or a CSS selector.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"target":{"type":"string"},"doubleClick":{"type":"boolean"}},"required":["sessionId","target"]}},
+      {"name":"browser_type","description":"Type text into a field as keyboard input. target is a snapshot reference (e12) or a CSS selector. Replaces the current content unless clear is false; submit presses Enter afterwards.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"target":{"type":"string"},"text":{"type":"string"},"clear":{"type":"boolean","description":"Replace the current content (default true)."},"submit":{"type":"boolean","description":"Press Enter after typing."}},"required":["sessionId","target","text"]}},
+      {"name":"browser_press_key","description":"Press a key in the focused element: Enter, Tab, Escape, Backspace, Delete, Space, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, or a single character.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"key":{"type":"string"}},"required":["sessionId","key"]}},
+      {"name":"browser_wait_for","description":"Wait until an element (snapshot reference or CSS selector) is visible and/or a text appears on the page; with gone, until it disappears. Fails after timeoutMs (default 10000).","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"},"selector":{"type":"string"},"text":{"type":"string"},"gone":{"type":"boolean"},"timeoutMs":{"type":"integer"}},"required":["sessionId"]}},
       {"name":"browser_close","description":"Close a browser session.","inputSchema":{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}}
     ]}
     """);
@@ -260,6 +269,22 @@ internal static class McpServer
                     lines.Add(line);images.Add(McpContent.Png(fit.Png));
                 }
                 text=string.Join("\n",lines);break;
+            }
+            case "browser_snapshot":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await PageInteraction.SnapshotAsync(s.Cdp,a.TryGetProperty("maxChars",out var mc)?mc.GetInt32():20000);break;}
+            case "browser_click":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await PageInteraction.ClickAsync(s.Cdp,a.GetProperty("target").GetString()!,a.TryGetProperty("doubleClick",out var dc)&&dc.GetBoolean()?2:1);break;}
+            case "browser_type":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await PageInteraction.TypeAsync(s.Cdp,a.GetProperty("target").GetString()!,a.GetProperty("text").GetString()??"",!a.TryGetProperty("clear",out var cl)||cl.GetBoolean(),a.TryGetProperty("submit",out var sb)&&sb.GetBoolean());break;}
+            case "browser_press_key":
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);var key=a.GetProperty("key").GetString()!;await PageInteraction.PressKeyAsync(s.Cdp,key);text=$"Pressed {key}.";break;}
+            case "browser_wait_for":
+            {
+                var s=mgr.Get(a.GetProperty("sessionId").GetString()!);
+                var timeout=TimeSpan.FromMilliseconds(Math.Clamp(a.TryGetProperty("timeoutMs",out var tm)?tm.GetInt32():10000,100,120000));
+                var started=DateTime.UtcNow;
+                await PageInteraction.WaitForAsync(s.Cdp,ReadString(a,"selector"),ReadString(a,"text"),a.TryGetProperty("gone",out var g)&&g.GetBoolean(),timeout);
+                text=$"Done after {(DateTime.UtcNow-started).TotalSeconds:0.0} s.";break;
             }
             case "browser_close":
             {await mgr.CloseAsync(a.GetProperty("sessionId").GetString()!);text="Session detached or browser closed";break;}

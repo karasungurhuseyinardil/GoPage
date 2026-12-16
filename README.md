@@ -33,6 +33,7 @@ Native AOT on Windows needs the Visual Studio "Desktop development with C++" wor
 gopage open <url> [--browser chrome|edge|brave] [--headless] [--profile <name>]
 gopage screenshot <url> --out <path> [--selector <css>] [--full-page]
 gopage capture <url> [--out-dir gopage-capture] [--selector <css>] [--max 10] [--min-size 40]
+gopage snapshot <url> [--max-chars 20000]
 gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
 gopage serve --mcp
@@ -41,7 +42,7 @@ gopage extension install [--extension-id <id>]|status|uninstall|pack [--out <zip
 
 `open` remains attached until the browser closes or Ctrl+C is pressed. Browser discovery accepts `GOPAGE_BROWSER_PATH` as an executable override. Without `--profile`, the process uses a temporary profile and removes it on exit; named profiles live under the user's `.gopage/profiles` directory.
 
-`open`, `eval`, and `screenshot` also accept `--attach`, `--cdp-port`, `--cdp-url`, `--tab-url`, `--tab-title`, `--tab-id`, and `--reuse-tab`. `--cdp-url` accepts HTTP(S) or WebSocket URLs. With no port or URL, Gopage checks standard Chrome, Edge, and Brave `DevToolsActivePort` files, then falls back to port 9222. When an explicit tab filter is used, eval and screenshot preserve that selected page; without a filter, their URL argument navigates the newly created or reused tab. Disconnecting an attached session closes only its CDP sockets.
+`open`, `snapshot`, `eval`, and `screenshot` also accept `--attach`, `--cdp-port`, `--cdp-url`, `--tab-url`, `--tab-title`, `--tab-id`, and `--reuse-tab`. `--cdp-url` accepts HTTP(S) or WebSocket URLs. With no port or URL, Gopage checks standard Chrome, Edge, and Brave `DevToolsActivePort` files, then falls back to port 9222. When an explicit tab filter is used, eval and screenshot preserve that selected page; without a filter, their URL argument navigates the newly created or reused tab. Disconnecting an attached session closes only its CDP sockets.
 
 ## Using the browser that is already open
 
@@ -69,7 +70,22 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_screenshot`, `browser_capture_elements`, and `browser_close`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, and `browser_close`.
+
+### Reading and using a page
+
+`browser_snapshot` returns the visible page as compact text: title and URL, headings, text, and every link, button, field, checkbox and select with a reference such as `[e12]`, its label, and its state (value, checked, expanded, disabled). Hidden elements are left out; long pages are cut at `maxChars` (20000 by default) and the snapshot says so. `gopage snapshot <url>` prints the same from the CLI.
+
+The references feed the interaction tools. Each tool also accepts a CSS selector instead of a reference.
+
+- `browser_click` scrolls the element into view and clicks its centre with real mouse events (`doubleClick: true` for a double click). When another element covers it, the tool clicks it through script instead and says so.
+- `browser_type` focuses a field, replaces its text (or appends with `clear: false`), and presses Enter with `submit: true`. It works for inputs, text areas and editable content.
+- `browser_press_key` presses Enter, Tab, Escape, Backspace, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, or one character.
+- `browser_wait_for` waits until an element matching `selector` or the text `text` appears, or disappears with `gone: true` (`timeoutMs`, 10 seconds by default). It keeps waiting through page loads.
+
+References are reset by every snapshot and lost when the page changes; take a new snapshot then.
+
+### Screenshots
 
 `browser_screenshot` returns the PNG as MCP image content, so the agent sees it. It captures the viewport by default, one element with `selector`, or the whole page with `fullPage: true`, and also writes the file when `path` is given. `browser_capture_elements` finds the visible images, tables, charts (`canvas`, `svg`), figures, videos and iframes on the page (or the elements matching `selector`), skips ones smaller than `minSize` pixels and ones nested in another match, scrolls each into view so lazy images load, and returns one cropped PNG per element with its tag, size, position, label (alt text, caption or aria-label) and source. `gopage capture` does the same from the CLI and saves `element-<n>-<tag>.png` files.
 
