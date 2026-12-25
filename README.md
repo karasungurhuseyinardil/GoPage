@@ -36,6 +36,11 @@ gopage capture <url> [--out-dir gopage-capture] [--selector <css>] [--max 10] [-
 gopage snapshot <url> [--max-chars 20000]
 gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
+gopage whatsapp [--phone <number>] [--text <message>]
+gopage whatsapp chats
+gopage whatsapp search <chat> [<words>] [--from yyyy-MM-dd] [--to yyyy-MM-dd] [--sender <name>] [--context 2] [--max 50]
+gopage app open <name>|list [<filter>]|add <name> <path>|remove <name>
+gopage anydesk <id or alias>
 gopage serve --mcp
 gopage extension install [--extension-id <id>]|status|uninstall|pack [--out <zip>]
 ```
@@ -79,7 +84,7 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, and `browser_close`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
 
 ### Reading and using a page
 
@@ -105,6 +110,20 @@ How screenshots are taken and what to expect:
 - Models accept images of at most 8000 pixels per side and a few MB. Larger screenshots are shrunk by a whole factor for the MCP response, and the full-resolution PNG is written to the given `path`, or to `%TEMP%\gopage\screenshots` (copies older than a day are removed). For readable detail use `selector` or `browser_capture_elements` rather than `fullPage`.
 - Capturing scrolls the page and loads lazy images; afterwards the scroll position and the images' lazy loading are put back.
 - Every browser command times out after 60 seconds with an error instead of waiting forever (for example when the window is minimized).
+
+### Desktop apps (Windows)
+
+`app_open` and `gopage app open` open an app by its Start menu name. Register anything that is not in the Start menu, such as a portable program, once: `gopage app add anydesk "C:\Tools\AnyDesk.exe"`. Agents can only open apps by name: they cannot register apps or pass a path or arguments. Gopage starts the app but does not control its window.
+
+`anydesk_connect` and `gopage anydesk <id or alias>` open AnyDesk (installed, or registered as `anydesk`) and request a connection. The other side has to accept; if a password is needed, type it in AnyDesk. Gopage never takes it.
+
+### WhatsApp
+
+`whatsapp_open` and `gopage whatsapp` open the WhatsApp desktop app (Windows and macOS) through its `whatsapp:` link. `phone` (with country code) opens that chat and `text` prefills a message; nothing is sent until you press Send. Gopage does not read or control the app.
+
+`whatsapp_search` and `gopage whatsapp search` find messages in chats you exported yourself, without opening WhatsApp. On the phone, open the chat, choose *Export chat* without media, and save the `.txt` or `.zip` in `.gopage/whatsapp` in your user folder; only that folder is read. The file name is the chat name. Then ask your agent, for example, "find what was said about permissions in the Qlik group", or run `gopage whatsapp search Qlik "yetki|access"`. `|` separates alternatives, words match inside longer words, and case and accents are ignored.
+
+An export is a snapshot: export again to include newer messages. The search runs on your computer, but when an agent runs it, the messages it returns go to that agent's model provider.
 
 ## License
 
