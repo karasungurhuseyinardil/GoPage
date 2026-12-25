@@ -7,18 +7,19 @@ using System.Text.Json;
 namespace Gopage.Core;
 
 /// <summary>An operation failed while the Gopage Bridge extension was connected (so falling back to a new browser would surprise the user).</summary>
-public sealed class ExtensionBridgeException(string message,Exception inner):Exception(message,inner);
+public sealed class ExtensionBridgeException(string message,Exception? inner=null):Exception(message,inner);
 
 /// <summary>A browser tab as reported by the Gopage Bridge extension (chrome.tabs).</summary>
-public sealed record BridgeTab(int Id,int WindowId,bool Active,string Title,string Url)
+public sealed record BridgeTab(int Id,int WindowId,bool Active,string Title,string Url,bool Incognito=false)
 {
     internal static BridgeTab Parse(JsonElement e)=>new(
         e.GetProperty("id").GetInt32(),
         e.TryGetProperty("windowId",out var w)?w.GetInt32():0,
         e.TryGetProperty("active",out var a)&&a.ValueKind==JsonValueKind.True,
         e.TryGetProperty("title",out var t)?t.GetString()??"":"",
-        e.TryGetProperty("url",out var u)?u.GetString()??"":"");
-    public CdpTab ToCdpTab()=>new(Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"page",Title,Url,"");
+        e.TryGetProperty("url",out var u)?u.GetString()??"":"",
+        e.TryGetProperty("incognito",out var i)&&i.ValueKind==JsonValueKind.True);
+    public CdpTab ToCdpTab()=>new(Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"page",Title,Url,"",Incognito);
 }
 
 /// <summary>
@@ -131,15 +132,28 @@ public sealed class ExtensionBridge:IAsyncDisposable
         return r.GetProperty("tabs").EnumerateArray().Select(BridgeTab.Parse).ToArray();
     }
 
-    /// <summary>The active tab of the last focused normal window.</summary>
-    public async Task<BridgeTab?> GetActiveTabAsync(CancellationToken ct=default)
+    /// <summary>
+    /// Fails unless the extension can work in incognito windows. Extensions before 0.2.0 ignore the incognito flag and
+    /// would open the page in a regular tab, so they are refused here.
+    /// </summary>
+    public async Task RequireIncognitoAsync(CancellationToken ct=default)
     {
-        var r=await RequestAsync("tabs.active","{}",ct);
+        var ping=await PingAsync(ct);
+        if(!ping.TryGetProperty("incognitoAccess",out var access))
+            throw new InvalidOperationException("The connected Gopage Bridge extension is too old for incognito tabs. Run 'gopage extension install' to update it.");
+        if(access.ValueKind!=JsonValueKind.True)throw new InvalidOperationException(IncognitoOff);
+    }
+    internal const string IncognitoOff="Gopage Bridge may not use incognito windows yet. The user must turn it on once: open chrome://extensions, choose Details on Gopage Bridge and turn on 'Allow in Incognito' (edge://extensions, 'Allow in InPrivate' in Edge).";
+
+    /// <summary>The active tab of the last used regular window, or of the last used incognito window.</summary>
+    public async Task<BridgeTab?> GetActiveTabAsync(bool incognito=false,CancellationToken ct=default)
+    {
+        var r=await RequestAsync("tabs.active",Json(w=>w.WriteBoolean("incognito",incognito)),ct);
         return r.TryGetProperty("tab",out var t)&&t.ValueKind==JsonValueKind.Object?BridgeTab.Parse(t):null;
     }
 
-    public async Task<BridgeTab> CreateTabAsync(string url,CancellationToken ct=default)
-        =>BridgeTab.Parse((await RequestAsync("tabs.create",Json(w=>w.WriteString("url",url)),ct)).GetProperty("tab"));
+    public async Task<BridgeTab> CreateTabAsync(string url,bool incognito=false,CancellationToken ct=default)
+        =>BridgeTab.Parse((await RequestAsync("tabs.create",Json(w=>{w.WriteString("url",url);w.WriteBoolean("incognito",incognito);}),ct)).GetProperty("tab"));
 
     /// <summary>Navigates with chrome.tabs (works on any tab, including chrome:// pages) and waits for the load to complete.</summary>
     public async Task<BridgeTab> NavigateTabAsync(int tabId,string url,CancellationToken ct=default)
@@ -183,25 +197,27 @@ public sealed class ExtensionBridge:IAsyncDisposable
     }
 
     /// <summary>Opens <paramref name="url"/> in the focused tab (or a new tab) and returns a session that owns this bridge connection.</summary>
-    public async Task<GopageBrowser> OpenAsync(string url,bool newTab=false,CancellationToken ct=default)
+    public async Task<GopageBrowser> OpenAsync(string url,bool newTab=false,bool incognito=false,CancellationToken ct=default)
     {
-        var (_,page)=await OpenTabAsync(url,newTab,keepDebugger:true,ct);
+        var (_,page)=await OpenTabAsync(url,newTab,keepDebugger:true,incognito,ct);
         return Session(page!);
     }
 
     /// <summary>
     /// Opens <paramref name="url"/> in the focused tab (or a new tab). http(s) pages load through chrome.tabs, which
     /// also works on chrome:// tabs; data: URLs are rendered through the debugger. With <paramref name="keepDebugger"/> the debugger stays attached and is returned.
+    /// <paramref name="incognito"/> always opens a new tab, in the open incognito window if there is one.
     /// </summary>
-    public async Task<(BridgeTab Tab,CdpClient? Debugger)> OpenTabAsync(string url,bool newTab,bool keepDebugger,CancellationToken ct=default)
+    public async Task<(BridgeTab Tab,CdpClient? Debugger)> OpenTabAsync(string url,bool newTab,bool keepDebugger,bool incognito=false,CancellationToken ct=default)
     {
+        if(incognito)await RequireIncognitoAsync(ct);
         var hasUrl=!string.IsNullOrWhiteSpace(url)&&url!="about:blank";
         var viaTabs=!hasUrl||ExtensionCanNavigate(url);
         BridgeTab tab;
-        if(newTab)tab=await CreateTabAsync(hasUrl&&viaTabs?url:"about:blank",ct);
+        if(newTab||incognito)tab=await CreateTabAsync(hasUrl&&viaTabs?url:"about:blank",incognito,ct);
         else
         {
-            tab=await GetActiveTabAsync(ct)??await CreateTabAsync("about:blank",ct);
+            tab=await GetActiveTabAsync(ct:ct)??await CreateTabAsync("about:blank",ct:ct);
             if(hasUrl&&viaTabs)tab=await NavigateTabAsync(tab.Id,url,ct);
             else if(hasUrl&&IsRestrictedUrl(tab.Url))tab=await NavigateTabAsync(tab.Id,"about:blank",ct);
         }
@@ -233,12 +249,14 @@ public sealed class ExtensionBridge:IAsyncDisposable
     public async Task<GopageBrowser> AttachAsync(BrowserAttachOptions options,CancellationToken ct=default)
     {
         BridgeTab? tab;
-        var tabs=await ListTabsAsync(ct);
+        if(options.Incognito)await RequireIncognitoAsync(ct);
+        // Regular tabs come first, so a page open in both kinds of window resolves to the regular one unless asked otherwise.
+        var tabs=(await ListTabsAsync(ct)).Where(t=>t.Incognito||!options.Incognito).OrderBy(t=>t.Incognito).ToArray();
         if(!string.IsNullOrWhiteSpace(options.TabId))tab=tabs.FirstOrDefault(t=>t.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)==options.TabId)??throw new KeyNotFoundException("No open tab matched the requested tab ID.");
         else if(!string.IsNullOrWhiteSpace(options.TabUrl))tab=tabs.FirstOrDefault(t=>t.Url.Contains(options.TabUrl,StringComparison.OrdinalIgnoreCase))??throw new KeyNotFoundException("No open tab matched the requested URL.");
         else if(!string.IsNullOrWhiteSpace(options.TabTitle))tab=tabs.FirstOrDefault(t=>t.Title.Contains(options.TabTitle,StringComparison.OrdinalIgnoreCase))??throw new KeyNotFoundException("No open tab matched the requested title.");
-        else if(options.ReuseTab)tab=await GetActiveTabAsync(ct)??throw new InvalidOperationException("There are no open tabs to reuse.");
-        else tab=await CreateTabAsync("about:blank",ct);
+        else if(options.ReuseTab)tab=await GetActiveTabAsync(options.Incognito,ct)??throw new InvalidOperationException($"There are no open {(options.Incognito?"incognito ":"")}tabs to reuse.");
+        else tab=await CreateTabAsync("about:blank",options.Incognito,ct);
         return await SessionForTabAsync(tab,ct);
     }
 

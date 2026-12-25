@@ -56,17 +56,36 @@ async function onHostMessage(message) {
 }
 
 function toTab(t) {
-  return { id: t.id, windowId: t.windowId, active: !!t.active, title: t.title ?? "", url: t.url ?? t.pendingUrl ?? "", status: t.status ?? "" };
+  return { id: t.id, windowId: t.windowId, active: !!t.active, incognito: !!t.incognito, title: t.title ?? "", url: t.url ?? t.pendingUrl ?? "", status: t.status ?? "" };
 }
 
-async function activeTab() {
+// The tab the user looked at last in a normal or an incognito window. The two are never mixed: a regular request must
+// not touch a private tab, and a private one must not land in a regular window. Incognito tabs are only visible here
+// when the user turned on "Allow in Incognito" for this extension.
+async function activeTab(incognito = false) {
+  const tabs = await chrome.tabs.query({ active: true, windowType: "normal" });
+  const matching = tabs.filter((t) => t.incognito === incognito);
   try {
     const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
-    if (tab) return tab;
+    const focused = matching.find((t) => t.windowId === win.id);
+    if (focused) return focused;
   } catch {}
-  const [tab] = await chrome.tabs.query({ active: true });
-  return tab ?? null;
+  return matching.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0] ?? null;
+}
+
+async function ensureIncognitoAllowed() {
+  if (!(await chrome.extension.isAllowedIncognitoAccess()))
+    throw new Error("Incognito access is off. Turn on 'Allow in Incognito' ('Allow in InPrivate' in Edge) in the details of Gopage Bridge on the extensions page.");
+}
+
+async function createBlankTab(incognito, active) {
+  const url = "about:blank";
+  const near = await activeTab(incognito);
+  if (near) return await chrome.tabs.create({ url, active, windowId: near.windowId });
+  const win = await chrome.windows.create({ url, incognito, focused: active });
+  const tab = win?.tabs?.[0];
+  if (!tab || tab.incognito !== incognito) throw new Error(`The browser did not open ${incognito ? "an incognito" : "a normal"} window.`);
+  return tab;
 }
 
 // Resolves when the navigation started by `start` has finished loading. A "complete" only counts after a "loading"
@@ -109,7 +128,7 @@ async function ensureUrlAllowed(url) {
 async function dispatch(method, p) {
   switch (method) {
     case "ping":
-      return { version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent };
+      return { version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent, incognitoAccess: await chrome.extension.isAllowedIncognitoAccess() };
     case "extension.reload":
       // Unpacked extensions re-read their files from disk; the bridge reconnects and starts the newly registered host.
       setTimeout(() => chrome.runtime.reload(), 100);
@@ -117,14 +136,16 @@ async function dispatch(method, p) {
     case "tabs.list":
       return { tabs: (await chrome.tabs.query({})).map(toTab) };
     case "tabs.active": {
-      const tab = await activeTab();
+      if (p.incognito) await ensureIncognitoAllowed();
+      const tab = await activeTab(!!p.incognito);
       return { tab: tab ? toTab(tab) : null };
     }
     case "tabs.create": {
       const url = p.url || "about:blank";
       await ensureUrlAllowed(url);
-      if (url === "about:blank") return { tab: toTab(await chrome.tabs.create({ url, active: p.active !== false })) };
-      const created = await chrome.tabs.create({ url: "about:blank", active: p.active !== false });
+      if (p.incognito) await ensureIncognitoAllowed();
+      const created = await createBlankTab(!!p.incognito, p.active !== false);
+      if (url === "about:blank") return { tab: toTab(created) };
       const loaded = await waitForComplete(created.id, p.timeoutMs ?? 30000, () => chrome.tabs.update(created.id, { url }), url);
       return { tab: toTab(loaded ?? created) };
     }

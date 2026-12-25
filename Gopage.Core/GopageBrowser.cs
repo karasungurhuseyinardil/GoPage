@@ -34,16 +34,18 @@ public sealed class GopageBrowser : IAsyncDisposable
     /// Opens <paramref name="url"/> in the user's running browser: first through the Gopage Bridge extension
     /// (no remote debugging needed), then through a remote-debugging endpoint if one is enabled.
     /// </summary>
-    public static async Task<GopageBrowser> OpenInRunningBrowserAsync(string url,BrowserKind? browser=null,bool newTab=false,CancellationToken ct=default)
+    public static async Task<GopageBrowser> OpenInRunningBrowserAsync(string url,BrowserKind? browser=null,bool newTab=false,bool incognito=false,CancellationToken ct=default)
     {
         var bridge=await ExtensionBridge.TryConnectAsync(ct:ct);
         if(bridge is not null)
         {
-            try{return await bridge.OpenAsync(url,newTab,ct);}
+            try{return await bridge.OpenAsync(url,newTab,incognito,ct);}
             catch(Exception ex) when(ex is not OperationCanceledException)
             {await bridge.DisposeAsync();throw new ExtensionBridgeException($"Gopage Bridge could not open the page: {ex.Message}",ex);}
             catch{await bridge.DisposeAsync();throw;}
         }
+        // Falling back would open the page outside the user's incognito window.
+        if(incognito)throw new ExtensionBridgeException(IncognitoNeedsBridge);
         GopageBrowser s;
         try{s=await new BrowserAttacher().AttachAsync(new BrowserAttachOptions(ReuseTab:!newTab,Browser:browser),ct);}
         catch(InvalidOperationException ex){throw new InvalidOperationException("The Gopage Bridge extension is not connected (run 'gopage extension install') and no browser with remote debugging was found.",ex);}
@@ -54,6 +56,7 @@ public sealed class GopageBrowser : IAsyncDisposable
         }
         catch{await s.DisposeAsync();throw;}
     }
+    public const string IncognitoNeedsBridge="Incognito tabs need the Gopage Bridge extension, and it is not connected. Open the browser, or run 'gopage extension install'.";
     public string Id=>id;
     public Uri DebuggerAddress=>debuggerAddress;
     public bool BrowserProcessExited=>process?.ProcessExited??false;
@@ -69,14 +72,15 @@ public sealed class BrowserSessionManager : IAsyncDisposable
     /// (the focused tab, or a new tab when <paramref name="newTab"/> is set); otherwise a new browser is launched.
     /// Headless requests always launch. The GOPAGE_ATTACH variable (auto, never, always) sets the default mode.
     /// </summary>
-    public async Task<GopageBrowser> OpenAsync(string url,BrowserKind browser=BrowserKind.Chrome,bool headless=false,CancellationToken ct=default,AttachMode? attach=null,bool newTab=false)
+    public async Task<GopageBrowser> OpenAsync(string url,BrowserKind browser=BrowserKind.Chrome,bool headless=false,CancellationToken ct=default,AttachMode? attach=null,bool newTab=false,bool incognito=false)
     {
+        if(incognito&&(headless||attach==AttachMode.Never))throw new ArgumentException("incognito opens a tab in the running browser; it cannot be combined with headless or attach: never. A launched browser already starts with a clean temporary profile.");
         var mode=attach??DefaultAttachMode();
-        if(mode!=AttachMode.Never&&!headless)
+        if(incognito||mode!=AttachMode.Never&&!headless)
         {
             try
             {
-                var attached=await GopageBrowser.OpenInRunningBrowserAsync(url,browser,newTab,ct);
+                var attached=await GopageBrowser.OpenInRunningBrowserAsync(url,browser,newTab,incognito,ct);
                 sessions[attached.Id]=attached;
                 return attached;
             }
@@ -104,6 +108,7 @@ public sealed class BrowserSessionManager : IAsyncDisposable
             try{s=await bridge.AttachAsync(options,ct);}
             catch{await bridge.DisposeAsync();throw;}
         }
+        if(s is null&&options.Incognito)throw new ExtensionBridgeException(GopageBrowser.IncognitoNeedsBridge);
         s??=await new BrowserAttacher().AttachAsync(options,ct);
         sessions[s.Id]=s;return s;
     }

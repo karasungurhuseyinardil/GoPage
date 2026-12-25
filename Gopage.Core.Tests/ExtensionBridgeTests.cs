@@ -81,6 +81,99 @@ public sealed class ExtensionBridgeTests
     }
 }
 
+public sealed class IncognitoBridgeTests
+{
+    /// <summary>Runs <paramref name="test"/> against a host whose extension has one regular and one incognito tab.</summary>
+    private static async Task<List<string>> WithBridgeAsync(string ping,Func<ExtensionBridge,Task> test)
+    {
+        var pipeName="gopage-test-"+Guid.NewGuid().ToString("N");
+        using var toHost=new AnonymousPipeServerStream(PipeDirection.Out);
+        using var hostIn=new AnonymousPipeClientStream(PipeDirection.In,toHost.ClientSafePipeHandle);
+        using var fromHost=new AnonymousPipeServerStream(PipeDirection.In);
+        using var hostOut=new AnonymousPipeClientStream(PipeDirection.Out,fromHost.ClientSafePipeHandle);
+        var seen=new ConcurrentQueue<string>();
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        static string Tab(int id,bool incognito)=>$"{{\"id\":{id},\"windowId\":1,\"active\":true,\"incognito\":{(incognito?"true":"false")},\"title\":\"Page\",\"url\":\"https://example.com/\"}}";
+        var fake=Task.Run(async()=>
+        {
+            while(await ExtensionBridgeHost.ReadNativeAsync(fromHost,cts.Token) is { } frame)
+            {
+                using var doc=JsonDocument.Parse(frame);var root=doc.RootElement;
+                var method=root.GetProperty("method").GetString()!;
+                var p=root.TryGetProperty("params",out var given)?given:default;
+                var incognito=p.ValueKind==JsonValueKind.Object&&p.TryGetProperty("incognito",out var i)&&i.GetBoolean();
+                seen.Enqueue(method switch{"tabs.create" or "tabs.active"=>$"{method} {incognito}","debugger.attach" or "tabs.navigate"=>$"{method} {p.GetProperty("tabId").GetInt32()}",_=>method});
+                var result=method switch
+                {
+                    "ping"=>ping,
+                    "tabs.list"=>$"{{\"tabs\":[{Tab(2,true)},{Tab(1,false)}]}}",
+                    "tabs.active"=>$"{{\"tab\":{Tab(incognito?2:1,incognito)}}}",
+                    "tabs.create"=>$"{{\"tab\":{Tab(incognito?4:3,incognito)}}}",
+                    "tabs.navigate"=>$"{{\"tab\":{Tab(p.GetProperty("tabId").GetInt32(),false)}}}",
+                    _=>"{}"
+                };
+                var reply=Encoding.UTF8.GetBytes($"{{\"id\":{root.GetProperty("id").GetInt64()},\"result\":{result}}}");
+                await toHost.WriteAsync(BitConverter.GetBytes(reply.Length),cts.Token);await toHost.WriteAsync(reply,cts.Token);await toHost.FlushAsync(cts.Token);
+            }
+        });
+        var hostTask=new ExtensionBridgeHost(hostIn,hostOut,pipeName).RunAsync(cts.Token);
+        await using(var bridge=await ExtensionBridge.ConnectAsync(TimeSpan.FromSeconds(5),cts.Token,pipeName))await test(bridge);
+        cts.Cancel();
+        try{await hostTask;}catch(OperationCanceledException){}
+        try{await fake;}catch(OperationCanceledException){}catch(IOException){}
+        return seen.ToList();
+    }
+    private const string Allowed="{\"version\":\"0.2.0\",\"incognitoAccess\":true}";
+
+    [Fact]
+    public async Task OpensANewIncognitoTab()
+    {
+        var seen=await WithBridgeAsync(Allowed,async b=>Assert.True((await b.OpenTabAsync("https://example.com",newTab:false,keepDebugger:false,incognito:true)).Tab.Incognito));
+        Assert.Contains("tabs.create True",seen);
+        Assert.DoesNotContain(seen,m=>m.StartsWith("tabs.navigate"));
+    }
+
+    [Fact]
+    public async Task RegularOpenStaysInRegularWindows()
+    {
+        var seen=await WithBridgeAsync(Allowed,b=>b.OpenTabAsync("https://example.com",newTab:false,keepDebugger:false));
+        Assert.Contains("tabs.active False",seen);Assert.Contains("tabs.navigate 1",seen);
+    }
+
+    [Theory]
+    [InlineData(null,"example.com",false,true,2)]
+    [InlineData(null,"example.com",false,false,1)]
+    [InlineData("2",null,false,false,2)]
+    [InlineData(null,null,true,true,2)]
+    [InlineData(null,null,true,false,1)]
+    [InlineData(null,null,false,true,4)]
+    public async Task AttachPicksTheRightTab(string? id,string? url,bool reuse,bool incognito,int expected)
+    {
+        var seen=await WithBridgeAsync(Allowed,b=>b.AttachAsync(new(TabId:id,TabUrl:url,ReuseTab:reuse,Incognito:incognito)));
+        Assert.Contains($"debugger.attach {expected}",seen);
+    }
+
+    [Theory]
+    [InlineData("{\"version\":\"0.2.0\",\"incognitoAccess\":false}","Allow in Incognito")]
+    [InlineData("{\"version\":\"0.1.0\"}","too old")]
+    public async Task RefusesWithoutAccessInsteadOfUsingARegularTab(string ping,string message)
+    {
+        var seen=await WithBridgeAsync(ping,async b=>
+        {
+            Assert.Contains(message,(await Assert.ThrowsAsync<InvalidOperationException>(()=>b.OpenTabAsync("https://example.com",true,false,incognito:true))).Message);
+            Assert.Contains(message,(await Assert.ThrowsAsync<InvalidOperationException>(()=>b.AttachAsync(new(ReuseTab:true,Incognito:true)))).Message);
+        });
+        Assert.All(seen,m=>Assert.Equal("ping",m));
+    }
+
+    [Fact]
+    public async Task ListMarksIncognitoTabs()=>await WithBridgeAsync(Allowed,async b=>
+    {
+        var tabs=await b.ListTabsAsync();
+        Assert.True(tabs.Single(t=>t.Id==2).ToCdpTab().Incognito);Assert.False(tabs.Single(t=>t.Id==1).ToCdpTab().Incognito);
+    });
+}
+
 public sealed class ExtensionBridgeUrlRulesTests
 {
     [Theory]

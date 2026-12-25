@@ -64,6 +64,15 @@ Store copies of the extension (Chrome Web Store, Edge Add-ons) get their own ext
 
 Limits: browser pages (`chrome://`, the Web Store) cannot be automated; `data:` URLs are rendered into `about:blank`; `file:` URLs need "Allow access to file URLs" on the extension.
 
+#### Incognito tabs
+
+Browsers keep extensions out of incognito windows until you allow it: open `chrome://extensions`, choose **Details** on Gopage Bridge and turn on **Allow in Incognito** (**Allow in InPrivate** in Edge). `gopage extension status` shows whether it is on. While it is on, Gopage, and agents using it, can see your open incognito tabs.
+
+- Open a page: `gopage open <url> --incognito`, or `browser_open` with `incognito: true`. It always opens a new tab, in the incognito window that is already open or in a new one. All open incognito windows share their sign-ins; close them all first for a clean start.
+- Use an open incognito tab: `browser_list_tabs` marks them with `incognito: true` (`[incognito]` in `gopage tabs`); pass the `tabId`, `tabUrl` or `tabTitle` to `browser_attach`. Add `incognito: true` to consider only incognito tabs, and `reuseTab: true` for the one in front.
+
+Without `incognito`, opening pages and reusing the focused tab stay in regular windows.
+
 ### Remote debugging (optional)
 
 If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `--remote-debugging-port=9222 --user-data-dir=<folder>`), Gopage uses it when the extension is not connected. It reads the `DevToolsActivePort` file and works whether or not the browser serves the `/json` HTTP endpoints.

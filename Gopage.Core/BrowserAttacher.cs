@@ -13,14 +13,16 @@ public sealed record CdpTab(
     [property:JsonPropertyName("type")] string Type,
     [property:JsonPropertyName("title")] string Title,
     [property:JsonPropertyName("url")] string Url,
-    [property:JsonPropertyName("webSocketDebuggerUrl")] string WebSocketDebuggerUrl);
+    [property:JsonPropertyName("webSocketDebuggerUrl")] string WebSocketDebuggerUrl,
+    [property:JsonPropertyName("incognito"),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool Incognito=false);
 
 /// <summary>
 /// Options for attaching to a running Chromium browser.
 /// ReuseTab picks the tab the user is looking at (focused, then visible, then most recent page).
+/// Incognito considers only incognito tabs and needs the Gopage Bridge extension.
 /// Browser restricts DevToolsActivePort discovery to one browser; null checks Chrome, Edge and Brave.
 /// </summary>
-public sealed record BrowserAttachOptions(Uri? CdpUrl=null,int? CdpPort=null,string? TabUrl=null,string? TabTitle=null,string? TabId=null,bool ReuseTab=false,BrowserKind? Browser=null,TimeSpan? ConnectTimeout=null);
+public sealed record BrowserAttachOptions(Uri? CdpUrl=null,int? CdpPort=null,string? TabUrl=null,string? TabTitle=null,string? TabId=null,bool ReuseTab=false,BrowserKind? Browser=null,TimeSpan? ConnectTimeout=null,bool Incognito=false);
 
 /// <summary>Contents of a Chromium DevToolsActivePort file: the port and, when present, the browser WebSocket path.</summary>
 public sealed record DevToolsActivePort(int Port,string? BrowserPath);
