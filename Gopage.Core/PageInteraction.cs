@@ -122,31 +122,208 @@ public static class PageInteraction
 
     /// <summary>
     /// Clicks <paramref name="target"/> (a snapshot reference or CSS selector) with a real mouse press and release at
-    /// its centre, after scrolling it into view. Falls back to a scripted click when another element covers that
-    /// point (for example a hidden input styled by a label). Returns a short description of what was clicked.
+    /// <paramref name="at"/> (see <see cref="DragAsync"/>), after scrolling it into view. A plain left click falls back
+    /// to a scripted click when another element covers the centre (for example a hidden input styled by a label).
+    /// With <paramref name="rightClick"/> the page's own context menu opens; the browser's menu, which cannot be used
+    /// through the page, is kept closed. Returns a short description of what was clicked.
     /// </summary>
-    public static async Task<string> ClickAsync(CdpClient cdp,string target,int clickCount=1,CancellationToken ct=default)
+    public static async Task<string> ClickAsync(CdpClient cdp,string target,int clickCount=1,bool rightClick=false,string? at=null,CancellationToken ct=default)
     {
         var selector=ToSelector(target);
-        var info=await LocateAsync(cdp,selector,ct);
-        var how="mouse";
+        var info=await LocateAsync(cdp,selector,ct,at);
+        var label=info.GetProperty("label").GetString();
         if(info.GetProperty("covered").GetBoolean())
         {
+            if(rightClick||!IsCentre(at))throw new InvalidOperationException(CoveredMessage(info));
             await cdp.EvaluateAsync($"document.querySelector({Quote(selector)}).click()",ct);
-            how="script (the point was covered by another element)";
+            return $"Clicked {label} (script; the point was covered by another element).";
         }
-        else
+        double x=info.GetProperty("x").GetDouble(),y=info.GetProperty("y").GetDouble();
+        var button=rightClick?"right":"left";
+        if(rightClick)await cdp.EvaluateAsync(WatchContextMenuScript,ct);
+        await MouseAsync(cdp,"mouseMoved",x,y,0,ct);
+        for(var i=1;i<=Math.Clamp(clickCount,1,3);i++)
         {
-            var zoom=await ZoomAsync(cdp,ct);
-            double x=info.GetProperty("x").GetDouble()*zoom,y=info.GetProperty("y").GetDouble()*zoom;
+            await MouseAsync(cdp,"mousePressed",x,y,i,ct,button);
+            await MouseAsync(cdp,"mouseReleased",x,y,i,ct,button);
+        }
+        if(!rightClick)return $"Clicked {label} (mouse).";
+        string? menu=null;
+        // The click may have started a navigation, which destroys the page's context.
+        try{menu=await cdp.EvaluateAsync(ReadContextMenuScript,ct);}catch(InvalidOperationException){}
+        return $"Right-clicked {label}."+(menu=="none"?" The page has no context menu of its own here.":" Take a browser_snapshot to see the menu.");
+    }
+
+    /// <summary>
+    /// Presses the left mouse button on <paramref name="from"/>, moves to <paramref name="to"/> (the same element when
+    /// null) and releases: selects text, moves sliders, draws, and drags and drops, including HTML draggable elements.
+    /// <paramref name="fromAt"/> and <paramref name="toAt"/> choose the point in each element: "center" (default),
+    /// "start" or "end" of its text, or "x,y" in CSS pixels from its top left corner. Returns what happened, with the
+    /// selected text if there is any.
+    /// </summary>
+    public static async Task<string> DragAsync(CdpClient cdp,string from,string? to=null,string? fromAt=null,string? toAt=null,CancellationToken ct=default)
+    {
+        var fromSelector=ToSelector(from);
+        var toSelector=string.IsNullOrWhiteSpace(to)?fromSelector:ToSelector(to);
+        if(fromSelector==toSelector&&ParsePoint(fromAt)==ParsePoint(toAt))throw new ArgumentException("The drag starts and ends at the same point. Give another element in 'to', or different 'fromAt' and 'toAt' points.");
+        // Check the destination first, so a wrong reference never leaves the button pressed.
+        await LocateAsync(cdp,toSelector,ct,toAt);
+        var source=await LocateAsync(cdp,fromSelector,ct,fromAt);
+        if(source.GetProperty("covered").GetBoolean())throw new InvalidOperationException(CoveredMessage(source));
+        double x=source.GetProperty("x").GetDouble(),y=source.GetProperty("y").GetDouble();
+        var pressed=false;
+        string outcome;
+        JsonElement destination;
+        // Without interception a draggable element starts a drag of the operating system, which follows the user's
+        // real mouse. The page's drag events are sent from here instead.
+        await cdp.SendAsync("Input.setInterceptDrags","{\"enabled\":true}",ct);
+        try
+        {
+            await cdp.EvaluateAsync(WatchDragScript,ct);
             await MouseAsync(cdp,"mouseMoved",x,y,0,ct);
-            for(var i=1;i<=Math.Clamp(clickCount,1,3);i++)
+            pressed=true;
+            await MouseAsync(cdp,"mousePressed",x,y,1,ct);
+            destination=await LocateAsync(cdp,toSelector,ct,toAt,onlyIfNeeded:true);
+            double toX=destination.GetProperty("x").GetDouble(),toY=destination.GetProperty("y").GetDouble();
+            const int steps=12;
+            DragData? data=null;
+            for(var i=1;i<=steps&&data is null;i++)
             {
-                await MouseAsync(cdp,"mousePressed",x,y,i,ct);
-                await MouseAsync(cdp,"mouseReleased",x,y,i,ct);
+                await MouseAsync(cdp,"mouseMoved",x+(toX-x)*i/steps,y+(toY-y)*i/steps,0,ct,"left");
+                await Task.Delay(15,ct);
+                data=await ReadDragAsync(cdp,ct);
+            }
+            if(data is null)
+            {
+                await MouseAsync(cdp,"mouseReleased",toX,toY,1,ct);
+                pressed=false;
+                var selected=await cdp.EvaluateAsync(ReadSelectionScript,ct);
+                outcome=string.IsNullOrEmpty(selected)?"":$" Selected text: \"{selected}\"";
+            }
+            else
+            {
+                await DragEventAsync(cdp,"dragEnter",toX,toY,data,ct);
+                await DragEventAsync(cdp,"dragOver",toX,toY,data,ct);
+                // Pages often move their placeholder on the first dragover; the second one lands on the result.
+                await DragEventAsync(cdp,"dragOver",toX,toY,data,ct);
+                var accepted=await cdp.EvaluateAsync("String(!!window.__gopageDrag?.over?.defaultPrevented)",ct)=="true";
+                await DragEventAsync(cdp,accepted?"drop":"dragCancel",toX,toY,data,ct);
+                await MouseAsync(cdp,"mouseReleased",toX,toY,1,ct);
+                pressed=false;
+                await cdp.EvaluateAsync(EndDragScript,ct);
+                outcome=accepted?" The page accepted the drop.":" The page did not accept a drop there.";
             }
         }
-        return $"Clicked {info.GetProperty("label").GetString()} ({how}).";
+        finally
+        {
+            try
+            {
+                if(pressed)await MouseAsync(cdp,"mouseReleased",x,y,1,CancellationToken.None);
+                await cdp.SendAsync("Input.setInterceptDrags","{\"enabled\":false}",CancellationToken.None);
+                await cdp.EvaluateAsync("window.__gopageDrag?.stop()",CancellationToken.None);
+            }
+            // Cleaning up must not hide the error that led here; a closed tab needs no cleanup.
+            catch(Exception ex)when(ex is InvalidOperationException or TimeoutException or IOException or System.Net.WebSockets.WebSocketException){}
+        }
+        var where=fromSelector==toSelector?"":$" to {destination.GetProperty("label").GetString()}";
+        return $"Dragged {source.GetProperty("label").GetString()}{where}.{outcome}";
+    }
+
+    // Runs last in the bubble phase: a page with its own menu has called preventDefault by then.
+    private const string WatchContextMenuScript="""
+        (() => {
+          const w = window.__gopageMenu = { result: '' };
+          w.listener = (e) => { w.result = e.defaultPrevented ? 'page' : 'none'; e.preventDefault(); };
+          window.addEventListener('contextmenu', w.listener);
+        })()
+        """;
+
+    private const string ReadContextMenuScript="""
+        (async () => {
+          const w = window.__gopageMenu;
+          if (!w) return '';
+          for (let i = 0; i < 10 && !w.result; i++) await new Promise((r) => setTimeout(r, 20));
+          window.removeEventListener('contextmenu', w.listener);
+          delete window.__gopageMenu;
+          return w.result;
+        })()
+        """;
+
+    // Clears the old selection (pressing on selected text would drag it) and records an HTML drag as it starts. The
+    // data is readable only during dragstart, so values the page sets are copied as they are set.
+    private const string WatchDragScript="""
+        (() => {
+          window.__gopageDrag?.stop();
+          getSelection()?.removeAllRanges();
+          const w = window.__gopageDrag = { data: {} };
+          const on = {
+            dragstart: (e) => {
+              if (!e.isTrusted || !e.dataTransfer) return;
+              w.start = e; w.target = e.composedPath()[0];
+              const dt = e.dataTransfer, set = dt.setData.bind(dt);
+              for (const t of dt.types) if (t !== 'Files') w.data[t] = dt.getData(t);
+              dt.setData = (t, v) => { t = String(t).toLowerCase(); w.data[t === 'text' ? 'text/plain' : t === 'url' ? 'text/uri-list' : t] = String(v); set(t, v); };
+            },
+            dragover: (e) => { w.over = e; },
+            dragend: () => { w.ended = true; },
+          };
+          for (const [type, f] of Object.entries(on)) window.addEventListener(type, f, true);
+          w.stop = () => { for (const [type, f] of Object.entries(on)) window.removeEventListener(type, f, true); delete window.__gopageDrag; };
+        })()
+        """;
+
+    // The page is told that the drag is over if the browser did not do it.
+    private const string EndDragScript="""
+        (async () => {
+          await new Promise((r) => setTimeout(r, 50));
+          const w = window.__gopageDrag;
+          if (w && !w.ended) w.target?.dispatchEvent(new DragEvent('dragend', { bubbles: true, composed: true }));
+        })()
+        """;
+
+    private const string ReadSelectionScript="""
+        (() => {
+          const a = document.activeElement;
+          let t = getSelection()?.toString() ?? '';
+          try { if (!t && a && a.type !== 'password' && typeof a.selectionStart === 'number') t = a.value.slice(a.selectionStart, a.selectionEnd); } catch {}
+          return t.length > 2000 ? t.slice(0, 2000) + '... (' + t.length + ' characters)' : t;
+        })()
+        """;
+
+    private static async Task<DragData?> ReadDragAsync(CdpClient cdp,CancellationToken ct)
+    {
+        var json=await cdp.EvaluateAsync("""
+            (() => {
+              const w = window.__gopageDrag;
+              if (!w?.start || w.start.defaultPrevented) return '';
+              return JSON.stringify({ allowed: w.start.dataTransfer?.effectAllowed ?? '', items: Object.entries(w.data).map(([mimeType, data]) => ({ mimeType, data })) });
+            })()
+            """,ct);
+        if(string.IsNullOrEmpty(json))return null;
+        using var doc=JsonDocument.Parse(json);
+        // Bits of dragOperationsMask: copy 1, link 2, move 16.
+        var mask=doc.RootElement.GetProperty("allowed").GetString() switch{"copy"=>1,"link"=>2,"move"=>16,"copyLink"=>3,"copyMove"=>17,"linkMove"=>18,_=>19};
+        return new DragData([..doc.RootElement.GetProperty("items").EnumerateArray().Select(i=>new DragDataItem(i.GetProperty("mimeType").GetString()!,i.GetProperty("data").GetString()!))],mask);
+    }
+
+    private static Task DragEventAsync(CdpClient cdp,string type,double x,double y,DragData data,CancellationToken ct)
+        =>cdp.SendAsync("Input.dispatchDragEvent",JsonSerializer.Serialize(new DragEventParams(type,x,y,data),InteractionJsonContext.Default.DragEventParams),ct);
+
+    private static string CoveredMessage(JsonElement info)
+        =>$"Another element, {info.GetProperty("cover").GetString()}, covers that point of {info.GetProperty("label").GetString()}. Close it, or choose another point or element.";
+
+    private static bool IsCentre(string? at)=>ParsePoint(at)=="center";
+
+    /// <summary>Checks a point given as "center", "start", "end" or "x,y" and returns it in one form.</summary>
+    internal static string ParsePoint(string? at)
+    {
+        var value=at?.Trim().ToLowerInvariant();
+        if(string.IsNullOrEmpty(value)||value=="centre")return "center";
+        if(value is "center" or "start" or "end")return value;
+        var parts=value.Split(',');
+        if(parts.Length==2&&double.TryParse(parts[0],NumberStyles.Float,CultureInfo.InvariantCulture,out var x)&&double.TryParse(parts[1],NumberStyles.Float,CultureInfo.InvariantCulture,out var y)&&double.IsFinite(x)&&double.IsFinite(y))
+            return string.Create(CultureInfo.InvariantCulture,$"{x},{y}");
+        throw new ArgumentException($"Invalid point '{at}'. Use center, start, end, or x,y in pixels from the element's top left corner, e.g. 10,20.");
     }
 
     /// <summary>
@@ -217,22 +394,46 @@ public static class PageInteraction
         }
     }
 
-    // Scrolls the element into view and reports its centre in CSS pixels and whether another element covers it.
-    private static async Task<JsonElement> LocateAsync(CdpClient cdp,string selector,CancellationToken ct)
+    // Scrolls the element into view and reports a point of it (its centre by default) in CSS pixels and whether another
+    // element covers it. With onlyIfNeeded nothing scrolls while the point is already in the window.
+    private static async Task<JsonElement> LocateAsync(CdpClient cdp,string selector,CancellationToken ct,string? at=null,bool onlyIfNeeded=false)
     {
         var json=await cdp.EvaluateAsync($$"""
             (async () => {
               let e;
               try { e = document.querySelector({{Quote(selector)}}); } catch (err) { throw new Error('Invalid selector: ' + err.message); }
               if (!e) return 'null';
-              e.scrollIntoView({ block: 'center', inline: 'center' });
-              await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
+              const at = {{Quote(ParsePoint(at))}};
+              const point = () => {
+                const b = e.getBoundingClientRect();
+                if (at === 'center') return [b.left + b.width / 2, b.top + b.height / 2];
+                if (at.includes(',')) { const [dx, dy] = at.split(',').map(Number); return [b.left + dx, b.top + dy]; }
+                const range = document.createRange();
+                range.selectNodeContents(e);
+                const lines = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+                const r = (at === 'start' ? lines[0] : lines.at(-1)) ?? b;
+                return [at === 'start' ? r.left + 0.5 : r.right - 0.5, r.top + r.height / 2];
+              };
+              const visible = ([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+              const settle = () => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 150); });
+              if (!{{(onlyIfNeeded?"true":"false")}} || !visible(point())) {
+                e.scrollIntoView({ block: 'center', inline: 'center' });
+                await settle();
+                // An edge of an element larger than the window can still be outside.
+                const [px, py] = point();
+                if (at !== 'center' && !visible([px, py])) {
+                  scrollBy({ left: px < 0 || px >= innerWidth ? px - innerWidth / 2 : 0, top: py < 0 || py >= innerHeight ? py - innerHeight / 2 : 0, behavior: 'instant' });
+                  await settle();
+                }
+              }
               const b = e.getBoundingClientRect();
-              const x = b.left + b.width / 2, y = b.top + b.height / 2;
+              const [x, y] = point();
               const hit = document.elementFromPoint(x, y);
-              const label = ((e.getAttribute('aria-label') || e.innerText || e.value || e.getAttribute('placeholder') || e.getAttribute('title') || '') + '').replace(/\s+/g, ' ').trim().slice(0, 60);
-              return JSON.stringify({ x, y, w: b.width, h: b.height, covered: !hit || !(hit === e || e.contains(hit)),
-                label: `<${e.tagName.toLowerCase()}>` + (label ? ` "${label}"` : '') });
+              const name = (n) => {
+                const label = ((n.getAttribute('aria-label') || n.innerText || n.value || n.getAttribute('placeholder') || n.getAttribute('title') || '') + '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                return `<${n.tagName.toLowerCase()}>` + (label ? ` "${label}"` : '');
+              };
+              return JSON.stringify({ x, y, w: b.width, h: b.height, inWindow: visible([x, y]), covered: !hit || !(hit === e || e.contains(hit)), cover: hit ? name(hit) : 'nothing on the page', label: name(e) });
             })()
             """,ct);
         if(json is null or "null")throw new InvalidOperationException($"No element matches '{selector}'. Take a new browser_snapshot: references change when the page changes.");
@@ -240,23 +441,19 @@ public static class PageInteraction
         var info=doc.RootElement.Clone();
         if(info.GetProperty("w").GetDouble()<=0||info.GetProperty("h").GetDouble()<=0)
             throw new InvalidOperationException($"{info.GetProperty("label").GetString()} matching '{selector}' is not visible.");
+        if(!IsCentre(at)&&!info.GetProperty("inWindow").GetBoolean())
+            throw new InvalidOperationException($"Point '{at}' of {info.GetProperty("label").GetString()} is outside the window.");
         return info;
     }
 
-    // Input events take device-independent pixels, which under browser zoom differ from CSS pixels.
-    private static async Task<double> ZoomAsync(CdpClient cdp,CancellationToken ct)
+    // x and y are CSS pixels at every browser zoom, unlike the clip of a screenshot (see PageCapture).
+    // For a move, button is the button held during a drag; without one no button is down.
+    private static Task MouseAsync(CdpClient cdp,string type,double x,double y,int clickCount,CancellationToken ct,string? button=null)
     {
-        try
-        {
-            var metrics=await cdp.SendAsync("Page.getLayoutMetrics","{}",ct);
-            if(metrics.TryGetProperty("cssVisualViewport",out var v)&&v.TryGetProperty("zoom",out var z)&&z.TryGetDouble(out var zoom)&&zoom>0)return zoom;
-        }
-        catch(InvalidOperationException){}
-        return 1;
+        button??=type=="mouseMoved"?"none":"left";
+        var held=type=="mouseReleased"?0:button switch{"left"=>1,"right"=>2,_=>0};
+        return cdp.SendAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new MouseEventParams(type,x,y,button,held,clickCount),InteractionJsonContext.Default.MouseEventParams),ct);
     }
-
-    private static Task MouseAsync(CdpClient cdp,string type,double x,double y,int clickCount,CancellationToken ct)
-        =>cdp.SendAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new MouseEventParams(type,x,y,type=="mouseMoved"?"none":"left",type=="mousePressed"?1:0,clickCount),InteractionJsonContext.Default.MouseEventParams),ct);
 
     private static async Task KeyAsync(CdpClient cdp,string key,CancellationToken ct)
     {
@@ -284,6 +481,9 @@ public static class PageInteraction
 }
 
 internal sealed record MouseEventParams(string type,double x,double y,string button,int buttons,int clickCount);
+internal sealed record DragDataItem(string mimeType,string data);
+internal sealed record DragData(DragDataItem[] items,int dragOperationsMask);
+internal sealed record DragEventParams(string type,double x,double y,DragData data);
 internal sealed record InsertTextParams(string text);
 internal sealed record KeyEventParams(string type,string key,string code,int windowsVirtualKeyCode,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? text)
 {
@@ -291,6 +491,7 @@ internal sealed record KeyEventParams(string type,string key,string code,int win
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(MouseEventParams))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(DragEventParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(InsertTextParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(KeyEventParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(string))]
