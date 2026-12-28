@@ -239,6 +239,21 @@ public sealed class PageInteractionTests
             Assert.Contains("nothing scrolled",await PageInteraction.ScrollAsync(cdp,right:300));
             Assert.Equal("undefined",await cdp.EvaluateAsync("typeof window.__gopageScroll"));
 
+            // A hidden page never answers a wheel event in time; it is scrolled through script at once.
+            await cdp.EvaluateAsync("Object.defineProperty(document,'visibilityState',{get:()=>'hidden',configurable:true});list.scrollTop=0;scrollTo(0,0);window.wheels=[];addEventListener('wheel',e=>wheels.push(e.isTrusted+':'+e.deltaY));0");
+            var rows=int.Parse((await cdp.EvaluateAsync("String(list.children.length)"))!);
+            Assert.Contains("<div>: top 150",await PageInteraction.ScrollAsync(cdp,"#list",down:150));
+            Assert.Contains("<div>: top 100",await PageInteraction.ScrollAsync(cdp,"#list",down:-50));
+            await PageInteraction.ScrollAsync(cdp,"#list",down:5000);
+            Assert.Equal((rows+10).ToString(),await cdp.EvaluateAsync("String(list.children.length)"));
+            Assert.Contains("the page: top 300",await PageInteraction.ScrollAsync(cdp,down:300));
+            Assert.Contains("Nothing scrolled",await PageInteraction.ScrollAsync(cdp,right:300));
+            Assert.Equal("false:150 false:-50 false:5000 false:300 false:0",await cdp.EvaluateAsync("wheels.join(' ')"));
+            await cdp.EvaluateAsync("addEventListener('wheel',e=>e.preventDefault(),{passive:false});0");
+            Assert.Contains("handled it itself",await PageInteraction.ScrollAsync(cdp,down:300));
+            Assert.Equal("300",await cdp.EvaluateAsync("String(scrollY)"));
+            await cdp.EvaluateAsync("delete document.visibilityState;0");
+
             await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ScrollAsync(cdp));
             await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ClickAsync(cdp,"#hover",modifiers:["hyper"]));
             await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ClickAsync(cdp,"#hover",button:"side"));

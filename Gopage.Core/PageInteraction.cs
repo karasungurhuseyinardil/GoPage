@@ -215,7 +215,8 @@ public static class PageInteraction
     /// <summary>
     /// Turns the mouse wheel over <paramref name="target"/> (the middle of the window when null), so lists and tables
     /// with their own scroll bar move and load more rows. Positive values scroll <paramref name="down"/> and
-    /// <paramref name="right"/>, in CSS pixels. Returns what moved and how far it can still go.
+    /// <paramref name="right"/>, in CSS pixels. A hidden page is scrolled through script. Returns what moved and how far
+    /// it can still go.
     /// </summary>
     public static async Task<string> ScrollAsync(CdpClient cdp,string? target=null,double down=0,double right=0,CancellationToken ct=default)
     {
@@ -232,6 +233,9 @@ public static class PageInteraction
             if(info.GetProperty("covered").GetBoolean())throw new InvalidOperationException(CoveredMessage(info));
             x=info.GetProperty("x").GetDouble();y=info.GetProperty("y").GetDouble();
         }
+        // A hidden page (its window is covered or minimized, or another tab is in front) answers a wheel event only when
+        // it is shown again, and scrolls then, long after the call has failed. Scroll it through script instead.
+        if(await cdp.EvaluateAsync("document.visibilityState",ct)=="hidden")return await ScrollHiddenAsync(cdp,x,y,down,right,ct);
         await cdp.EvaluateAsync("""
             (() => {
               const w = window.__gopageScroll = { moved: null };
@@ -246,10 +250,11 @@ public static class PageInteraction
               const w = window.__gopageScroll;
               if (!w) return '';
               const place = () => w.moved ? w.moved.scrollTop + ',' + w.moved.scrollLeft : '';
-              // Pages can animate the scroll: wait until the position is the same twice.
+              // Pages can animate the scroll: wait until the position is the same twice. In a background tab the first
+              // movement can take about a second.
               for (let i = 0, last = null; i < 15; i++) {
                 await new Promise((r) => setTimeout(r, 100));
-                if (i > 1 && place() === last) break;
+                if (i > 1 && w.moved && place() === last) break;
                 last = place();
               }
               document.removeEventListener('scroll', w.listener, true);
@@ -261,6 +266,55 @@ public static class PageInteraction
             })()
             """,ct);
         return string.IsNullOrEmpty(result)?"Turned the wheel, but nothing scrolled: the end may be reached, the page may handle the wheel itself, or another element scrolls.":result;
+    }
+
+    // Does what the wheel would do at the point: the page may handle the event itself, else the innermost element that
+    // can still move that way scrolls. Hidden pages send no scroll events, so lists that load more rows get one here.
+    private static async Task<string> ScrollHiddenAsync(CdpClient cdp,double x,double y,double down,double right,CancellationToken ct)
+    {
+        var result=await cdp.EvaluateAsync($$"""
+            (() => {
+              let x = {{Number(x)}}, y = {{Number(y)}};
+              const right = {{Number(right)}}, down = {{Number(down)}};
+              let doc = document, e = doc.elementFromPoint(x, y);
+              while (e) {
+                let inner = null;
+                try { inner = e.shadowRoot ?? e.contentDocument; } catch { }
+                if (!inner) break;
+                if (inner.nodeType === 9) { const r = e.getBoundingClientRect(); x -= r.left + e.clientLeft; y -= r.top + e.clientTop; doc = inner; }
+                const next = inner.elementFromPoint(x, y);
+                if (!next || next === e) break;
+                e = next;
+              }
+              e ??= doc.documentElement;
+              const view = doc.defaultView;
+              if (!e.dispatchEvent(new view.WheelEvent('wheel', { bubbles: true, cancelable: true, composed: true, view, clientX: x, clientY: y, deltaX: right, deltaY: down }))) return 'handled';
+              const root = doc.scrollingElement;
+              const allows = (n, axis) => {
+                const o = view.getComputedStyle(n)[axis];
+                if (n !== root) return o === 'auto' || o === 'scroll';
+                return ![doc.documentElement, doc.body].some((r) => r && ['hidden', 'clip'].includes(view.getComputedStyle(r)[axis]));
+              };
+              for (let n = e; n; n = n === root ? null : n.assignedSlot ?? n.parentElement ?? n.getRootNode().host ?? root) {
+                const top = n.scrollTop, left = n.scrollLeft;
+                n.scrollBy({ top: allows(n, 'overflowY') ? down : 0, left: allows(n, 'overflowX') ? right : 0, behavior: 'instant' });
+                if (n.scrollTop === top && n.scrollLeft === left) continue;
+                (n === root ? doc : n).dispatchEvent(new view.Event('scroll', { bubbles: n === root }));
+                const name = n === root ? 'the page' : `<${n.tagName.toLowerCase()}>`;
+                return `Scrolled ${name}: top ${Math.round(n.scrollTop)} of ${n.scrollHeight - n.clientHeight}, left ${Math.round(n.scrollLeft)} of ${n.scrollWidth - n.clientWidth} px`;
+              }
+              return '';
+            })()
+            """,ct);
+        const string note="(script; the page is hidden behind another window or tab, so it may load more content only when it is visible).";
+        return result switch
+        {
+            "handled"=>$"Turned the wheel, and the page handled it itself {note}",
+            null or ""=>$"Nothing scrolled: the end may be reached, or another element scrolls {note}",
+            _=>$"{result} {note}"
+        };
+
+        static string Number(double value)=>value.ToString("R",CultureInfo.InvariantCulture);
     }
 
     private static int ParseModifiers(IReadOnlyCollection<string>? modifiers)

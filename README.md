@@ -100,7 +100,7 @@ The references feed the interaction tools. Each tool also accepts a CSS selector
 - `browser_drag` presses the left button on `from`, moves to `to` (the same element when omitted) and releases. `fromAt` and `toAt` take the same points as `at`. It selects text and returns it (`fromAt: "start"`, `toAt: "end"` for all the text of an element), moves sliders, draws on a canvas, and drags and drops, including HTML `draggable` elements. The user's own mouse pointer is not moved.
 - `modifiers` on `browser_click` holds `ctrl`, `shift`, `alt` or `meta` during the click, for example to select several rows.
 - `browser_hover` leaves the mouse over an element, which opens hover menus and tooltips.
-- `browser_scroll` turns the wheel over an element (`down` and `right` in pixels, negative for up and left), so tables with their own scroll bar move and load more rows. It reports what moved and how far it can still go.
+- `browser_scroll` turns the wheel over an element (`down` and `right` in pixels, negative for up and left), so tables with their own scroll bar move and load more rows. It reports what moved and how far it can still go. While the page is hidden behind another window or tab, it is scrolled through script instead, and the result says so.
 - `browser_type` focuses a field, replaces its text (or appends with `clear: false`), and presses Enter with `submit: true`. It works for inputs, text areas and editable content.
 - `browser_press_key` presses Enter, Tab, Escape, Backspace, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, or one character.
 - `browser_wait_for` waits until an element matching `selector` or the text `text` appears, or disappears with `gone: true` (`timeoutMs`, 10 seconds by default). It keeps waiting through page loads.
