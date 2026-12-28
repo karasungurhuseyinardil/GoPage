@@ -86,7 +86,7 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_hover`, `browser_scroll`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
 
 `browser_open`, `browser_attach`, `browser_navigate` and `browser_screenshot` report the full address of the page after redirects, so you can see which link the agent opened.
 
@@ -94,10 +94,13 @@ The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `br
 
 `browser_snapshot` returns the visible page as compact text: title and URL, headings, text, and every link, button, field, checkbox and select with a reference such as `[e12]`, its label, and its state (value, checked, expanded, disabled). Hidden elements are left out; long pages are cut at `maxChars` (20000 by default) and the snapshot says so. `gopage snapshot <url>` prints the same from the CLI.
 
-The references feed the interaction tools. Each tool also accepts a CSS selector instead of a reference.
+The references feed the interaction tools. Each tool also accepts a CSS selector instead of a reference, or `text=<visible text>` for elements without one, such as table rows (`text=17:00`). When several elements have that text, nothing is clicked and the error lists a reference for each.
 
 - `browser_click` scrolls the element into view and clicks its centre with real mouse events (`doubleClick: true` for a double click). When another element covers it, the tool clicks it through script instead and says so. `button: "right"` right-clicks: the page's own context menu opens and shows up in the next snapshot, while the browser's menu stays closed. `at` picks another point: `start` or `end` of the element's text, or `x,y` in pixels from its top left corner.
 - `browser_drag` presses the left button on `from`, moves to `to` (the same element when omitted) and releases. `fromAt` and `toAt` take the same points as `at`. It selects text and returns it (`fromAt: "start"`, `toAt: "end"` for all the text of an element), moves sliders, draws on a canvas, and drags and drops, including HTML `draggable` elements. The user's own mouse pointer is not moved.
+- `modifiers` on `browser_click` holds `ctrl`, `shift`, `alt` or `meta` during the click, for example to select several rows.
+- `browser_hover` leaves the mouse over an element, which opens hover menus and tooltips.
+- `browser_scroll` turns the wheel over an element (`down` and `right` in pixels, negative for up and left), so tables with their own scroll bar move and load more rows. It reports what moved and how far it can still go.
 - `browser_type` focuses a field, replaces its text (or appends with `clear: false`), and presses Enter with `submit: true`. It works for inputs, text areas and editable content.
 - `browser_press_key` presses Enter, Tab, Escape, Backspace, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, or one character.
 - `browser_wait_for` waits until an element matching `selector` or the text `text` appears, or disappears with `gone: true` (`timeoutMs`, 10 seconds by default). It keeps waiting through page loads.

@@ -121,11 +121,11 @@ public sealed class PageInteractionTests
             var cdp=browser.Cdp;
             await cdp.WaitForLoadAsync();
 
-            var menu=await PageInteraction.ClickAsync(cdp,"#msg",rightClick:true);
+            var menu=await PageInteraction.ClickAsync(cdp,"#msg",button:"right");
             Assert.DoesNotContain("no context menu",menu);
             Assert.Equal("menu:true:2",await cdp.EvaluateAsync("take()"));
             Assert.Contains("button \"Reply\"",await PageInteraction.SnapshotAsync(cdp));
-            Assert.Contains("no context menu",await PageInteraction.ClickAsync(cdp,"#plain",rightClick:true));
+            Assert.Contains("no context menu",await PageInteraction.ClickAsync(cdp,"#plain",button:"right"));
 
             Assert.Contains("Selected text: \"Select all of this text\"",await PageInteraction.DragAsync(cdp,"#text",fromAt:"start",toAt:"end"));
             // Starting on text that is already selected selects again instead of dragging the old selection.
@@ -149,7 +149,7 @@ public sealed class PageInteractionTests
             Assert.Equal("click",await cdp.EvaluateAsync("take()"));
             Assert.Equal("undefined undefined",await cdp.EvaluateAsync("typeof window.__gopageDrag+' '+typeof window.__gopageMenu"));
 
-            Assert.Contains("Over",(await Assert.ThrowsAsync<InvalidOperationException>(()=>PageInteraction.ClickAsync(cdp,"#under",rightClick:true))).Message);
+            Assert.Contains("Over",(await Assert.ThrowsAsync<InvalidOperationException>(()=>PageInteraction.ClickAsync(cdp,"#under",button:"right"))).Message);
             await Assert.ThrowsAsync<InvalidOperationException>(()=>PageInteraction.DragAsync(cdp,"#text","#missing"));
             await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.DragAsync(cdp,"#text"));
         }
@@ -182,5 +182,67 @@ public sealed class PageInteractionTests
             Assert.Equal("true",await browser.Cdp.EvaluateAsync("hits.join()"));
         }
         finally { try{Directory.Delete(directory,true);}catch(IOException){}catch(UnauthorizedAccessException){} }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task DoubleClickHoverScrollAndTextTargets()
+    {
+        const string html="""
+            <title>Tasks</title>
+            <style>body{margin:10px} #list{height:120px;width:300px;overflow:auto} .row{height:40px} #tip{display:none} #hover:hover+#tip{display:block}</style>
+            <table><tr id="r1"><td>Reload</td><td>17:00</td></tr><tr id="r2"><td>Reload</td><td>22:00</td></tr><tr><td>Other</td><td>Next run 08:30</td></tr></table>
+            <button id="hover">Menu</button><div id="tip">Tooltip text</div>
+            <div id="list"></div>
+            <div style="position:relative;width:100px;height:30px"><div id="under" style="height:30px">Under</div><div style="position:absolute;inset:0"></div></div>
+            <div style="height:3000px"></div>
+            <script>
+              const log=[],take=()=>log.splice(0).join(' ');
+              for(const r of document.querySelectorAll('tr')){r.addEventListener('dblclick',e=>log.push('dbl:'+r.id+':'+e.isTrusted));r.addEventListener('click',e=>log.push('click'+e.detail+(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')))}
+              under.addEventListener('dblclick',()=>log.push('dbl:under'));
+              const add=()=>{for(let i=0;i<10;i++){const d=document.createElement('div');d.className='row';d.textContent='Row '+list.children.length;list.append(d)}};add();
+              list.addEventListener('scroll',()=>{if(list.scrollTop+list.clientHeight>list.scrollHeight-50&&list.children.length<30)add()});
+            </script>
+            """;
+        var browser=await GopageBrowser.OpenAsync(new LaunchOptions(Browser:BrowserKind.Chrome,Headless:true,InitialUrl:"data:text/html;charset=utf-8,"+Uri.EscapeDataString(html)));
+        try
+        {
+            var cdp=browser.Cdp;
+            await cdp.WaitForLoadAsync();
+
+            Assert.StartsWith("Double-clicked",await PageInteraction.ClickAsync(cdp,"text=17:00",clickCount:2));
+            Assert.Equal("click1 click2 dbl:r1:true",await cdp.EvaluateAsync("take()"));
+            await PageInteraction.ClickAsync(cdp,"text=22:00",modifiers:["ctrl","shift"]);
+            Assert.Equal("click1+ctrl+shift",await cdp.EvaluateAsync("take()"));
+            // Without an exact match, the text may be part of the element's text.
+            Assert.Contains("Next run 08:30",await PageInteraction.ClickAsync(cdp,"text=08:30"));
+            Assert.Equal("click1",await cdp.EvaluateAsync("take()"));
+            // A covered element still gets the whole double click.
+            await PageInteraction.ClickAsync(cdp,"#under",clickCount:2);
+            Assert.Equal("dbl:under",await cdp.EvaluateAsync("take()"));
+
+            // Two rows are called Reload: nothing is clicked, and the listed reference works.
+            var several=(await Assert.ThrowsAsync<InvalidOperationException>(()=>PageInteraction.ClickAsync(cdp,"text=Reload",clickCount:2))).Message;
+            Assert.Equal("",await cdp.EvaluateAsync("take()"));
+            var second=several.Split('\n').Single(l=>l.Contains("22:00"));
+            await PageInteraction.ClickAsync(cdp,second.Split(']')[0].TrimStart('['),clickCount:2);
+            Assert.Contains("dbl:r2:true",await cdp.EvaluateAsync("take()"));
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>PageInteraction.ClickAsync(cdp,"text=not there"));
+
+            Assert.DoesNotContain("Tooltip text",await PageInteraction.SnapshotAsync(cdp));
+            await PageInteraction.HoverAsync(cdp,"#hover");
+            Assert.Contains("Tooltip text",await PageInteraction.SnapshotAsync(cdp));
+
+            Assert.Contains("<div>: top 280",await PageInteraction.ScrollAsync(cdp,"#list",down:1000));
+            Assert.Equal("20",await cdp.EvaluateAsync("list.children.length"));
+            Assert.Contains("the page",await PageInteraction.ScrollAsync(cdp,down:300));
+            Assert.Contains("nothing scrolled",await PageInteraction.ScrollAsync(cdp,right:300));
+            Assert.Equal("undefined",await cdp.EvaluateAsync("typeof window.__gopageScroll"));
+
+            await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ScrollAsync(cdp));
+            await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ClickAsync(cdp,"#hover",modifiers:["hyper"]));
+            await Assert.ThrowsAsync<ArgumentException>(()=>PageInteraction.ClickAsync(cdp,"#hover",button:"side"));
+        }
+        finally { await browser.DisposeAsync(); }
     }
 }

@@ -145,34 +145,160 @@ public static class PageInteraction
     /// Clicks <paramref name="target"/> (a snapshot reference or CSS selector) with a real mouse press and release at
     /// <paramref name="at"/> (see <see cref="DragAsync"/>), after scrolling it into view. A plain left click falls back
     /// to a scripted click when another element covers the centre (for example a hidden input styled by a label).
-    /// With <paramref name="rightClick"/> the page's own context menu opens; the browser's menu, which cannot be used
-    /// through the page, is kept closed. Returns a short description of what was clicked.
+    /// <paramref name="button"/> is left or right. With right the page's own context menu opens; the browser's
+    /// menu, which cannot be used through the page, is kept closed. <paramref name="modifiers"/> are keys held during
+    /// the click: ctrl, shift, alt or meta. Returns a short description of what was clicked.
     /// </summary>
-    public static async Task<string> ClickAsync(CdpClient cdp,string target,int clickCount=1,bool rightClick=false,string? at=null,CancellationToken ct=default)
+    public static async Task<string> ClickAsync(CdpClient cdp,string target,int clickCount=1,string button="left",string? at=null,IReadOnlyCollection<string>? modifiers=null,CancellationToken ct=default)
     {
-        var selector=ToSelector(target);
+        if(button is not("left" or "right"))throw new ArgumentException($"Unknown button '{button}'. Use left or right.");
+        var held=ParseModifiers(modifiers);
+        clickCount=Math.Clamp(clickCount,1,3);
+        var rightClick=button=="right";
+        var selector=await ResolveAsync(cdp,target,ct);
         var info=await LocateAsync(cdp,selector,ct,at);
         var label=info.GetProperty("label").GetString();
         if(info.GetProperty("covered").GetBoolean())
         {
-            if(rightClick||!IsCentre(at))throw new InvalidOperationException(CoveredMessage(info));
-            await cdp.EvaluateAsync($"document.querySelector({Quote(selector)}).click()",ct);
-            return $"Clicked {label} (script; the point was covered by another element).";
+            if(button!="left"||held!=0||!IsCentre(at))throw new InvalidOperationException(CoveredMessage(info));
+            await cdp.EvaluateAsync($$"""
+                (() => {
+                  const e = document.querySelector({{Quote(selector)}});
+                  for (let i = 0; i < {{clickCount}}; i++) e.click();
+                  if ({{clickCount}} > 1) e.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, composed: true, view: window, detail: 2 }));
+                })()
+                """,ct);
+            return $"{Verb()} {label} (script; the point was covered by another element).";
         }
         double x=info.GetProperty("x").GetDouble(),y=info.GetProperty("y").GetDouble();
-        var button=rightClick?"right":"left";
         if(rightClick)await cdp.EvaluateAsync(WatchContextMenuScript,ct);
-        await MouseAsync(cdp,"mouseMoved",x,y,0,ct);
-        for(var i=1;i<=Math.Clamp(clickCount,1,3);i++)
+        await MouseAsync(cdp,"mouseMoved",x,y,0,ct,modifiers:held);
+        for(var i=1;i<=clickCount;i++)
         {
-            await MouseAsync(cdp,"mousePressed",x,y,i,ct,button);
-            await MouseAsync(cdp,"mouseReleased",x,y,i,ct,button);
+            await MouseAsync(cdp,"mousePressed",x,y,i,ct,button,held);
+            await MouseAsync(cdp,"mouseReleased",x,y,i,ct,button,held);
         }
-        if(!rightClick)return $"Clicked {label} (mouse).";
+        if(!rightClick)return $"{Verb()} {label} (mouse).";
         string? menu=null;
         // The click may have started a navigation, which destroys the page's context.
         try{menu=await cdp.EvaluateAsync(ReadContextMenuScript,ct);}catch(InvalidOperationException){}
         return $"Right-clicked {label}."+(menu=="none"?" The page has no context menu of its own here.":" Take a browser_snapshot to see the menu.");
+
+        string Verb()=>clickCount switch{2=>"Double-clicked",3=>"Triple-clicked",_=>"Clicked"};
+    }
+
+    /// <summary>
+    /// Moves the mouse over <paramref name="target"/> and leaves it there, which opens hover menus and tooltips. The
+    /// next mouse action moves it away.
+    /// </summary>
+    public static async Task<string> HoverAsync(CdpClient cdp,string target,string? at=null,CancellationToken ct=default)
+    {
+        var info=await LocateAsync(cdp,await ResolveAsync(cdp,target,ct),ct,at);
+        if(info.GetProperty("covered").GetBoolean())throw new InvalidOperationException(CoveredMessage(info));
+        double x=info.GetProperty("x").GetDouble(),y=info.GetProperty("y").GetDouble();
+        // Some menus open only when the pointer moves inside the element, not when it appears there.
+        await MouseAsync(cdp,"mouseMoved",x-1,y,0,ct);
+        await MouseAsync(cdp,"mouseMoved",x,y,0,ct);
+        await Task.Delay(300,ct);
+        return $"The mouse is over {info.GetProperty("label").GetString()}. Take a browser_snapshot or screenshot to see what it opened.";
+    }
+
+    /// <summary>
+    /// Turns the mouse wheel over <paramref name="target"/> (the middle of the window when null), so lists and tables
+    /// with their own scroll bar move and load more rows. Positive values scroll <paramref name="down"/> and
+    /// <paramref name="right"/>, in CSS pixels. Returns what moved and how far it can still go.
+    /// </summary>
+    public static async Task<string> ScrollAsync(CdpClient cdp,string? target=null,double down=0,double right=0,CancellationToken ct=default)
+    {
+        if(!double.IsFinite(down)||!double.IsFinite(right)||down==0&&right==0)throw new ArgumentException("Give the distance to scroll in 'down' or 'right', in pixels; negative values scroll up or left.");
+        double x,y;
+        if(string.IsNullOrWhiteSpace(target))
+        {
+            using var size=JsonDocument.Parse(await cdp.EvaluateAsync("JSON.stringify([innerWidth / 2, innerHeight / 2])",ct)??"[0,0]");
+            x=size.RootElement[0].GetDouble();y=size.RootElement[1].GetDouble();
+        }
+        else
+        {
+            var info=await LocateAsync(cdp,await ResolveAsync(cdp,target,ct),ct,onlyIfNeeded:true);
+            if(info.GetProperty("covered").GetBoolean())throw new InvalidOperationException(CoveredMessage(info));
+            x=info.GetProperty("x").GetDouble();y=info.GetProperty("y").GetDouble();
+        }
+        await cdp.EvaluateAsync("""
+            (() => {
+              const w = window.__gopageScroll = { moved: null };
+              w.listener = (e) => { w.moved = e.target === document ? document.scrollingElement : e.target; };
+              document.addEventListener('scroll', w.listener, true);
+            })()
+            """,ct);
+        await MouseAsync(cdp,"mouseMoved",x,y,0,ct);
+        await cdp.SendAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new WheelEventParams("mouseWheel",x,y,right,down),InteractionJsonContext.Default.WheelEventParams),ct);
+        var result=await cdp.EvaluateAsync("""
+            (async () => {
+              const w = window.__gopageScroll;
+              if (!w) return '';
+              const place = () => w.moved ? w.moved.scrollTop + ',' + w.moved.scrollLeft : '';
+              // Pages can animate the scroll: wait until the position is the same twice.
+              for (let i = 0, last = null; i < 15; i++) {
+                await new Promise((r) => setTimeout(r, 100));
+                if (i > 1 && place() === last) break;
+                last = place();
+              }
+              document.removeEventListener('scroll', w.listener, true);
+              delete window.__gopageScroll;
+              const m = w.moved;
+              if (!m) return '';
+              const name = m === document.scrollingElement ? 'the page' : `<${m.tagName.toLowerCase()}>`;
+              return `Scrolled ${name}: top ${Math.round(m.scrollTop)} of ${m.scrollHeight - m.clientHeight}, left ${Math.round(m.scrollLeft)} of ${m.scrollWidth - m.clientWidth} px.`;
+            })()
+            """,ct);
+        return string.IsNullOrEmpty(result)?"Turned the wheel, but nothing scrolled: the end may be reached, the page may handle the wheel itself, or another element scrolls.":result;
+    }
+
+    private static int ParseModifiers(IReadOnlyCollection<string>? modifiers)
+    {
+        var bits=0;
+        foreach(var m in modifiers??[])
+            bits|=m.Trim().ToLowerInvariant() switch{"alt"=>1,"ctrl" or "control"=>2,"meta" or "cmd"=>4,"shift"=>8,_=>throw new ArgumentException($"Unknown modifier '{m}'. Use ctrl, shift, alt or meta.")};
+        return bits;
+    }
+
+    /// <summary>
+    /// Selector for a target. "text=..." finds the innermost visible element with exactly this text, or else containing
+    /// it, for table rows and other elements without a snapshot reference. Several matches fail with a reference for
+    /// each, so a click never lands on a guess.
+    /// </summary>
+    private static async Task<string> ResolveAsync(CdpClient cdp,string target,CancellationToken ct)
+    {
+        if(!target.TrimStart().StartsWith("text=",StringComparison.OrdinalIgnoreCase))return ToSelector(target);
+        var text=string.Join(' ',target.TrimStart()[5..].Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries));
+        if(text.Length==0)throw new ArgumentException("Give the text to find after text=, for example text=Save.");
+        var json=await cdp.EvaluateAsync($$"""
+            (() => {
+              const wanted = {{Quote(text)}};
+              const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
+              const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === 'visible'; };
+              const find = (match) => {
+                const all = [...document.body.querySelectorAll('*')].filter((e) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION'].includes(e.tagName) && match(clean(e.textContent)) && visible(e));
+                const outer = new Set();
+                for (const e of all) for (let p = e.parentElement; p; p = p.parentElement) outer.add(p);
+                return all.filter((e) => !outer.has(e));
+              };
+              let found = find((t) => t === wanted);
+              if (!found.length) found = find((t) => t.includes(wanted));
+              let next = 1 + Math.max(0, ...[...document.querySelectorAll('[data-gopage-ref]')].map((e) => Number(e.dataset.gopageRef.slice(1)) || 0));
+              return JSON.stringify({ count: found.length, items: found.slice(0, 10).map((e) => {
+                if (!e.dataset.gopageRef) e.dataset.gopageRef = 'e' + next++;
+                const row = e.closest('tr, [role=row], li') ?? e.parentElement ?? e;
+                return { ref: e.dataset.gopageRef, line: `<${e.tagName.toLowerCase()}> "${clean(e.textContent).slice(0, 60)}" in "${clean(row.innerText).slice(0, 120)}"` };
+              }) });
+            })()
+            """,ct);
+        using var doc=JsonDocument.Parse(json??"{\"count\":0,\"items\":[]}");
+        var count=doc.RootElement.GetProperty("count").GetInt32();
+        if(count==0)throw new InvalidOperationException($"No visible element has the text \"{text}\". It may be further down in a list that loads while scrolling, or inside a frame.");
+        var items=doc.RootElement.GetProperty("items").EnumerateArray().Select(i=>(Ref:i.GetProperty("ref").GetString()!,Line:i.GetProperty("line").GetString()!)).ToArray();
+        if(count>1)throw new InvalidOperationException($"{count} elements have the text \"{text}\". Use the reference of the one you mean:\n"+string.Join('\n',items.Select(i=>$"[{i.Ref}] {i.Line}"))+(count>items.Length?"\n...":""));
+        return ToSelector(items[0].Ref);
     }
 
     /// <summary>
@@ -184,8 +310,8 @@ public static class PageInteraction
     /// </summary>
     public static async Task<string> DragAsync(CdpClient cdp,string from,string? to=null,string? fromAt=null,string? toAt=null,CancellationToken ct=default)
     {
-        var fromSelector=ToSelector(from);
-        var toSelector=string.IsNullOrWhiteSpace(to)?fromSelector:ToSelector(to);
+        var fromSelector=await ResolveAsync(cdp,from,ct);
+        var toSelector=string.IsNullOrWhiteSpace(to)?fromSelector:await ResolveAsync(cdp,to,ct);
         if(fromSelector==toSelector&&ParsePoint(fromAt)==ParsePoint(toAt))throw new ArgumentException("The drag starts and ends at the same point. Give another element in 'to', or different 'fromAt' and 'toAt' points.");
         // Check the destination first, so a wrong reference never leaves the button pressed.
         await LocateAsync(cdp,toSelector,ct,toAt);
@@ -353,7 +479,7 @@ public static class PageInteraction
     /// </summary>
     public static async Task<string> TypeAsync(CdpClient cdp,string target,string text,bool clear=true,bool submit=false,CancellationToken ct=default)
     {
-        var selector=ToSelector(target);
+        var selector=await ResolveAsync(cdp,target,ct);
         var info=await LocateAsync(cdp,selector,ct);
         var focused=await cdp.EvaluateAsync($$"""
             (() => {
@@ -469,11 +595,11 @@ public static class PageInteraction
 
     // x and y are CSS pixels at every browser zoom, unlike the clip of a screenshot (see PageCapture).
     // For a move, button is the button held during a drag; without one no button is down.
-    private static Task MouseAsync(CdpClient cdp,string type,double x,double y,int clickCount,CancellationToken ct,string? button=null)
+    private static Task MouseAsync(CdpClient cdp,string type,double x,double y,int clickCount,CancellationToken ct,string? button=null,int modifiers=0)
     {
         button??=type=="mouseMoved"?"none":"left";
         var held=type=="mouseReleased"?0:button switch{"left"=>1,"right"=>2,_=>0};
-        return cdp.SendAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new MouseEventParams(type,x,y,button,held,clickCount),InteractionJsonContext.Default.MouseEventParams),ct);
+        return cdp.SendAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new MouseEventParams(type,x,y,button,held,clickCount,modifiers),InteractionJsonContext.Default.MouseEventParams),ct);
     }
 
     private static async Task KeyAsync(CdpClient cdp,string key,CancellationToken ct)
@@ -501,7 +627,8 @@ public static class PageInteraction
     private static string Quote(string value)=>JsonSerializer.Serialize(value,InteractionJsonContext.Default.String);
 }
 
-internal sealed record MouseEventParams(string type,double x,double y,string button,int buttons,int clickCount);
+internal sealed record MouseEventParams(string type,double x,double y,string button,int buttons,int clickCount,int modifiers);
+internal sealed record WheelEventParams(string type,double x,double y,double deltaX,double deltaY);
 internal sealed record DragDataItem(string mimeType,string data);
 internal sealed record DragData(DragDataItem[] items,int dragOperationsMask);
 internal sealed record DragEventParams(string type,double x,double y,DragData data);
@@ -512,6 +639,7 @@ internal sealed record KeyEventParams(string type,string key,string code,int win
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(MouseEventParams))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(WheelEventParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(DragEventParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(InsertTextParams))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(KeyEventParams))]
