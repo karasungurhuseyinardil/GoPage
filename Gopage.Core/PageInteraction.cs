@@ -32,7 +32,7 @@ public static class PageInteraction
               const max = {{maxChars.ToString(CultureInfo.InvariantCulture)}};
               for (const e of document.querySelectorAll('[data-gopage-ref]')) e.removeAttribute('data-gopage-ref');
               const clean = (s, n = 200) => { s = (s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-              const out = [`Title: ${clean(document.title, 200)}`, `URL: ${clean(location.href, 300)}`, ''];
+              const out = [`Title: ${clean(document.title, 200)}`, `URL: ${clean(location.href, location.protocol === 'data:' ? 100 : 2000)}`, ''];
               let size = out.join('\n').length, next = 1, cut = false;
               const visible = (e) => {
                 const s = getComputedStyle(e);
@@ -130,6 +130,15 @@ public static class PageInteraction
             return(title.ReplaceLineEndings(" ").Trim(),url);
         }
         catch(Exception ex)when(!ct.IsCancellationRequested&&ex is InvalidOperationException or OperationCanceledException or TimeoutException or JsonException or IOException or System.Net.WebSockets.WebSocketException){return("","");}
+    }
+
+    /// <summary>Brings the page's tab to the front, so the user sees it. A headless browser has no window to show.</summary>
+    public static async Task<string> ShowAsync(CdpClient cdp,CancellationToken ct=default)
+    {
+        if(await cdp.EvaluateAsync("String(navigator.userAgent.includes('Headless'))",ct)=="true")
+            return "This page is open in a headless browser without a window. The user can open its address in their own browser.";
+        await cdp.SendAsync("Page.bringToFront","{}",ct);
+        return "The tab is in front of its browser window.";
     }
 
     /// <summary>CSS selector for a snapshot reference (e12) or the selector itself.</summary>

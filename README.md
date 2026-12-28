@@ -86,9 +86,9 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_hover`, `browser_scroll`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_show`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_hover`, `browser_scroll`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
 
-`browser_open`, `browser_attach`, `browser_navigate` and `browser_screenshot` report the full address of the page after redirects, so you can see which link the agent opened.
+Every tool that works on a page reports its full address, after redirects, so you can see where the agent is and open the page yourself. For `browser_eval` and the other tools it is a separate `Page: <address>` block after the result. The address opens a fresh copy of the page; ask the agent for `browser_show` to bring the very tab it is working in to the front.
 
 ### Reading and using a page
 
