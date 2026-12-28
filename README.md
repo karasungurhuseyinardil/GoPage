@@ -38,6 +38,7 @@ gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
 gopage whatsapp [--phone <number>] [--text <message>]
 gopage whatsapp chats
+gopage whatsapp connect --key-file <path> [--url http://127.0.0.1:3000] [--session default]
 gopage whatsapp search <chat> [<words>] [--from yyyy-MM-dd] [--to yyyy-MM-dd] [--sender <name>] [--context 2] [--max 50]
 gopage app open <name>|list [<filter>]|add <name> <path>|remove <name>
 gopage anydesk <id or alias>
@@ -121,9 +122,15 @@ How screenshots are taken and what to expect:
 
 `whatsapp_open` and `gopage whatsapp` open the WhatsApp desktop app (Windows and macOS) through its `whatsapp:` link. `phone` (with country code) opens that chat and `text` prefills a message; nothing is sent until you press Send. Gopage does not read or control the app.
 
-`whatsapp_search` and `gopage whatsapp search` find messages in chats you exported yourself, without opening WhatsApp. On the phone, open the chat, choose *Export chat* without media, and save the `.txt` or `.zip` in `.gopage/whatsapp` in your user folder; only that folder is read. The file name is the chat name. Then ask your agent, for example, "find what was said about permissions in the Qlik group", or run `gopage whatsapp search Qlik "yetki|access"`. `|` separates alternatives, words match inside longer words, and case and accents are ignored.
+`whatsapp_search` and `gopage whatsapp search` find messages without opening WhatsApp, in chats you exported yourself and in live messages from a SafeWA gateway.
 
-An export is a snapshot: export again to include newer messages. The search runs on your computer, but when an agent runs it, the messages it returns go to that agent's model provider.
+**Exported chats.** On the phone, open the chat, choose *Export chat* without media, and save the `.txt` or `.zip` in `.gopage/whatsapp` in your user folder; only that folder is read. The file name is the chat name. Then ask your agent, for example, "find what was said about permissions in the Qlik group", or run `gopage whatsapp search Qlik "yetki|access"`. `|` separates alternatives, words match inside longer words, and case and accents are ignored.
+
+An export is a snapshot: export again to include newer messages.
+
+**Live messages.** Run SafeWA on the same computer and connect once: `gopage whatsapp connect --key-file <SafeWA folder>\data\.read-api-key.txt`. That key can only list chats and read messages. Gopage stores the path of the key file, not the key, and only talks to addresses on this computer. SafeWA has to be running; when it is not, or WhatsApp is disconnected, the result says so. When a chat has both, the export fills in the time before the first live message.
+
+The search runs on your computer, but when an agent runs it, the messages it returns go to that agent's model provider.
 
 ## License
 

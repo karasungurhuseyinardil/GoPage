@@ -42,14 +42,36 @@ public static partial class WhatsAppExports
     /// </summary>
     public static string Search(WhatsAppSearch search,string? folder=null)
     {
-        folder=Directory.CreateDirectory(folder??DefaultFolder).FullName;
-        var alternatives=(search.Query??"").Split('|').Select(a=>Fold(a).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).Where(a=>a.Length>0).ToArray();
-        if(alternatives.Length==0&&search.From is null&&search.To is null&&string.IsNullOrWhiteSpace(search.Sender))
-            throw new ArgumentException("Give a query, a sender or a date range.");
-        var file=FindChat(folder,search.Chat);
-        var messages=Parse(ReadExport(file));
-        if(messages.Count==0)throw new InvalidDataException($"No messages recognised in '{Path.GetFileName(file)}'. Is it a WhatsApp chat export?");
+        CheckCriteria(search);
+        var (file,messages)=Load(search.Chat,folder);
+        return Render(messages,search,$"Chat: {Path.GetFileNameWithoutExtension(file)} ({Coverage(messages)}; file from {File.GetLastWriteTime(file):yyyy-MM-dd}, later messages are not in it)");
+    }
 
+    internal static (string File,List<WhatsAppMessage> Messages) Load(string chat,string? folder)
+    {
+        var file=FindChat(Directory.CreateDirectory(folder??DefaultFolder).FullName,chat);
+        var messages=Parse(ReadExport(file));
+        return messages.Count>0?(file,messages):throw new InvalidDataException($"No messages recognised in '{Path.GetFileName(file)}'. Is it a WhatsApp chat export?");
+    }
+
+    internal static bool HasExport(string chat,string? folder)
+    {
+        try{FindChat(Directory.CreateDirectory(folder??DefaultFolder).FullName,chat);return true;}
+        catch(Exception ex) when(ex is FileNotFoundException or ArgumentException){return false;}
+    }
+
+    private static string[][] Alternatives(string? query)=>(query??"").Split('|').Select(a=>Fold(a).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)).Where(a=>a.Length>0).ToArray();
+
+    internal static void CheckCriteria(WhatsAppSearch search)
+    {
+        if(Alternatives(search.Query).Length==0&&search.From is null&&search.To is null&&string.IsNullOrWhiteSpace(search.Sender))
+            throw new ArgumentException("Give a query, a sender or a date range.");
+    }
+
+    /// <summary>Finds the matches in <paramref name="messages"/> (oldest first) and formats them under <paramref name="header"/>.</summary>
+    internal static string Render(List<WhatsAppMessage> messages,WhatsAppSearch search,string header)
+    {
+        var alternatives=Alternatives(search.Query);
         var sender=Fold(search.Sender??"").Trim();
         var hits=new List<int>();
         for(var i=0;i<messages.Count;i++)
@@ -62,7 +84,7 @@ public static partial class WhatsAppExports
         }
 
         var sb=new StringBuilder();
-        sb.AppendLine($"Chat: {Path.GetFileNameWithoutExtension(file)} ({Coverage(messages)}; file from {File.GetLastWriteTime(file):yyyy-MM-dd}, later messages are not in it)");
+        sb.AppendLine(header);
         if(hits.Count==0)return sb.Append("No matching messages.").ToString();
         var max=Math.Clamp(search.Max,1,500);var context=alternatives.Length==0?0:Math.Clamp(search.Context,0,20);
 
@@ -177,7 +199,7 @@ public static partial class WhatsAppExports
         using var reader=new StreamReader(entry.Open());return reader.ReadToEnd();
     }
 
-    private static string Coverage(List<WhatsAppMessage> m)=>m.Count==0?"no messages recognised":$"{m.Count} messages, {m.Min(x=>x.Time):yyyy-MM-dd} to {m.Max(x=>x.Time):yyyy-MM-dd}";
+    internal static string Coverage(List<WhatsAppMessage> m)=>m.Count==0?"no messages recognised":$"{m.Count} messages, {m.Min(x=>x.Time):yyyy-MM-dd} to {m.Max(x=>x.Time):yyyy-MM-dd}";
 
     private static string Format(WhatsAppMessage m)
     {
