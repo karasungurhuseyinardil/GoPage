@@ -36,6 +36,7 @@ gopage capture <url> [--out-dir gopage-capture] [--selector <css>] [--max 10] [-
 gopage snapshot <url> [--max-chars 20000]
 gopage eval <url> --js <expression>
 gopage tabs [--cdp-port <port>] [--cdp-url <url>]
+gopage tabs close <tab-id>...
 gopage whatsapp [--phone <number>] [--text <message>]
 gopage whatsapp chats
 gopage whatsapp connect --key-file <path> [--url http://127.0.0.1:3000] [--session default]
@@ -85,7 +86,7 @@ If a browser exposes remote debugging (`chrome://inspect/#remote-debugging` or `
 
 Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "always"` on `browser_open`, or the `GOPAGE_ATTACH` environment variable (`auto` by default). Headless requests and `--profile` always launch. When the extension is connected but an operation fails, the error is reported instead of launching a new browser.
 
-The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
+The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
 
 ### Reading and using a page
 
@@ -98,6 +99,8 @@ The references feed the interaction tools. Each tool also accepts a CSS selector
 - `browser_type` focuses a field, replaces its text (or appends with `clear: false`), and presses Enter with `submit: true`. It works for inputs, text areas and editable content.
 - `browser_press_key` presses Enter, Tab, Escape, Backspace, Delete, Space, the arrow keys, Home, End, PageUp, PageDown, or one character.
 - `browser_wait_for` waits until an element matching `selector` or the text `text` appears, or disappears with `gone: true` (`timeoutMs`, 10 seconds by default). It keeps waiting through page loads.
+
+`browser_close` ends a session and leaves the tab open in your browser. `browser_close_tabs` closes tabs by the IDs from `browser_list_tabs` and reports each one; an unknown ID closes nothing, and a page that asks about unsaved changes stays open.
 
 References are reset by every snapshot and lost when the page changes; take a new snapshot then.
 

@@ -120,6 +120,54 @@ public sealed class BrowserSessionManager : IAsyncDisposable
             await using(bridge)return (await bridge.ListTabsAsync(ct)).Select(t=>t.ToCdpTab()).ToArray();
         return await new BrowserAttacher().ListTabsAsync(cdpUrl,cdpPort,ct);
     }
+    /// <summary>
+    /// Closes the tabs with these IDs (see <see cref="ListRunningTabsAsync"/>) in the running browser. An unknown ID fails
+    /// before anything is closed. Returns one line per tab; a tab whose page asks about unsaved changes stays open.
+    /// </summary>
+    public static async Task<string> CloseTabsAsync(IReadOnlyCollection<string> tabIds,Uri? cdpUrl=null,int? cdpPort=null,CancellationToken ct=default)
+    {
+        if(cdpUrl is null&&cdpPort is null&&await ExtensionBridge.TryConnectAsync(ct:ct) is { } bridge)
+            await using(bridge)return await CloseTabsAsync(bridge,tabIds,ct);
+        var (browser,endpoint)=await new BrowserAttacher().ConnectBrowserAsync(new BrowserAttachOptions(cdpUrl,cdpPort),ct);
+        await using(browser)return await CloseTabsAsync(tabIds,async c=>await BrowserAttacher.GetPageTabsAsync(browser,c,endpoint),(tab,c)=>browser.CloseTargetAsync(tab.Id,c),ct);
+    }
+
+    internal static async Task<string> CloseTabsAsync(ExtensionBridge bridge,IReadOnlyCollection<string> tabIds,CancellationToken ct=default)
+    {
+        IReadOnlyList<BridgeTab> open=[];
+        return await CloseTabsAsync(tabIds,
+            async c=>{open=await bridge.ListTabsAsync(c);return open.Select(t=>t.ToCdpTab()).ToArray();},
+            (tab,c)=>bridge.RequestCloseAsync(open.First(t=>t.ToCdpTab().Id==tab.Id),c),ct);
+    }
+
+    private static async Task<string> CloseTabsAsync(IReadOnlyCollection<string> tabIds,Func<CancellationToken,Task<IReadOnlyList<CdpTab>>> list,Func<CdpTab,CancellationToken,Task> close,CancellationToken ct)
+    {
+        var ids=tabIds.Select(i=>i.Trim()).Where(i=>i.Length>0).Distinct().ToArray();
+        if(ids.Length==0)throw new ArgumentException("Give at least one tab ID from the tab list.");
+        var open=await list(ct);
+        var unknown=ids.Where(i=>open.All(t=>t.Id!=i)).ToArray();
+        if(unknown.Length>0)throw new KeyNotFoundException($"No open tab has the ID {string.Join(", ",unknown)}. Nothing was closed; list the tabs again.");
+        var chosen=ids.Select(i=>open.First(t=>t.Id==i)).ToArray();
+        var failed=new Dictionary<string,string>();
+        foreach(var tab in chosen)
+        {
+            try{await close(tab,ct);}
+            catch(InvalidOperationException ex){failed[tab.Id]=ex.Message;}
+        }
+        var waiting=chosen.Select(t=>t.Id).Where(i=>!failed.ContainsKey(i)).ToHashSet();
+        for(var i=0;i<20&&waiting.Count>0;i++)
+        {
+            if(i>0)await Task.Delay(150,ct);
+            IReadOnlyList<CdpTab> now;
+            // Closing the last tab closes the browser and the connection with it.
+            try{now=await list(ct);}catch(Exception ex)when(ex is System.Net.WebSockets.WebSocketException or IOException or ObjectDisposedException){now=[];}
+            waiting.RemoveWhere(id=>now.All(t=>t.Id!=id));
+        }
+        return string.Join('\n',chosen.Select(t=>failed.TryGetValue(t.Id,out var why)?$"Not closed: {t.Title} ({t.Url}): {why}"
+            :waiting.Contains(t.Id)?$"Still open: {t.Title} ({t.Url}). The page may be asking the user about unsaved changes."
+            :$"Closed: {t.Title} ({t.Url})"));
+    }
+
     public GopageBrowser Get(string id)=>sessions.TryGetValue(id,out var s)?s:throw new KeyNotFoundException($"Unknown browser session '{id}'.");
     public async Task CloseAsync(string id){if(sessions.TryRemove(id,out var s))await s.DisposeAsync();}
     public async ValueTask DisposeAsync(){foreach(var id in sessions.Keys)await CloseAsync(id);}

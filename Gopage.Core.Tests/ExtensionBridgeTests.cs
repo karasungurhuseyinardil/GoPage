@@ -167,6 +167,22 @@ public sealed class IncognitoBridgeTests
     }
 
     [Fact]
+    public async Task AnUnknownTabIdClosesNothing()
+    {
+        var seen=await WithBridgeAsync(Allowed,async b=>
+            Assert.Contains("99",(await Assert.ThrowsAsync<KeyNotFoundException>(()=>BrowserSessionManager.CloseTabsAsync(b,["1","99"]))).Message));
+        Assert.Equal(["tabs.list"],seen);
+    }
+
+    [Fact]
+    public async Task ATabThatStaysOpenIsReported()
+    {
+        // The fake extension keeps listing the tab, like a page that asks about unsaved changes.
+        var seen=await WithBridgeAsync(Allowed,async b=>Assert.StartsWith("Still open",await BrowserSessionManager.CloseTabsAsync(b,["1"])));
+        Assert.Contains("debugger.attach 1",seen);Assert.DoesNotContain("debugger.attach 2",seen);
+    }
+
+    [Fact]
     public async Task ListMarksIncognitoTabs()=>await WithBridgeAsync(Allowed,async b=>
     {
         var tabs=await b.ListTabsAsync();

@@ -26,6 +26,18 @@ public sealed class BrowserSmokeTests
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ClosesOnlyTheGivenTabs()
+    {
+        await using var browser=await GopageBrowser.OpenAsync(new LaunchOptions(Browser:BrowserKind.Chrome,Headless:true));
+        var close=(await browser.BrowserCdp.CreateTargetAsync("data:text/html,<title>Close me</title>")).GetProperty("targetId").GetString()!;
+        var keep=(await browser.BrowserCdp.CreateTargetAsync("data:text/html,<title>Keep me</title>")).GetProperty("targetId").GetString()!;
+        Assert.StartsWith("Closed",await BrowserSessionManager.CloseTabsAsync([close],browser.DebuggerAddress));
+        var left=(await BrowserSessionManager.ListRunningTabsAsync(browser.DebuggerAddress)).Select(t=>t.Id).ToArray();
+        Assert.Contains(keep,left);Assert.DoesNotContain(close,left);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task CapturesVisualElementsSkippingTinyAndNestedOnes()
     {
         const string svg="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='120'><rect width='160' height='120' fill='blue'/></svg>";

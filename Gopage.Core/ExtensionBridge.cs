@@ -161,6 +161,17 @@ public sealed class ExtensionBridge:IAsyncDisposable
 
     public Task ActivateTabAsync(int tabId,CancellationToken ct=default)=>RequestAsync("tabs.activate",Json(w=>w.WriteNumber("tabId",tabId)),ct);
 
+    /// <summary>Asks the tab to close. It can stay open when its page asks the user about unsaved changes.</summary>
+    public async Task RequestCloseAsync(BridgeTab tab,CancellationToken ct=default)
+    {
+        await using var page=await AttachCheckedAsync(tab,ct);
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        // The tab can be gone before it answers; the caller checks the tab list.
+        try{await page.SendAsync("Page.close","{}",limit.Token);}
+        catch(Exception ex)when(ex is InvalidOperationException or OperationCanceledException&&!ct.IsCancellationRequested){}
+    }
+
     /// <summary>Attaches chrome.debugger to the tab and returns a CDP client for it; disposing the client detaches.</summary>
     public async Task<CdpClient> AttachDebuggerAsync(int tabId,CancellationToken ct=default)
     {
