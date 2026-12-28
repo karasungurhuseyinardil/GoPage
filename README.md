@@ -88,6 +88,8 @@ Control the behaviour with `--launch` on the CLI, `attach: "auto" | "never" | "a
 
 The MCP server speaks newline-delimited JSON-RPC on stdin/stdout and exposes `browser_open`, `browser_attach`, `browser_list_tabs`, `browser_close_tabs`, `browser_navigate`, `browser_eval`, `browser_snapshot`, `browser_click`, `browser_drag`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_screenshot`, `browser_capture_elements`, `browser_close`, `app_open`, `app_list`, `anydesk_connect`, `whatsapp_open`, `whatsapp_list_chats`, and `whatsapp_search`.
 
+`browser_open`, `browser_attach`, `browser_navigate` and `browser_screenshot` report the full address of the page after redirects, so you can see which link the agent opened.
+
 ### Reading and using a page
 
 `browser_snapshot` returns the visible page as compact text: title and URL, headings, text, and every link, button, field, checkbox and select with a reference such as `[e12]`, its label, and its state (value, checked, expanded, disabled). Hidden elements are left out; long pages are cut at `maxChars` (20000 by default) and the snapshot says so. `gopage snapshot <url>` prints the same from the CLI.

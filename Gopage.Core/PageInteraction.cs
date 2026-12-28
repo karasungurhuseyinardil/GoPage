@@ -111,6 +111,27 @@ public static class PageInteraction
         return await cdp.EvaluateAsync(script,ct)??"";
     }
 
+    /// <summary>
+    /// Title and full address of the page, after redirects, so tool results show the user what is open. Never fails:
+    /// both are empty when the page cannot answer, for example during a navigation.
+    /// </summary>
+    public static async Task<(string Title,string Url)> DescribePageAsync(CdpClient cdp,CancellationToken ct=default)
+    {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            var json=await cdp.EvaluateAsync("JSON.stringify([document.title, location.href])",limit.Token);
+            if(string.IsNullOrEmpty(json))return("","");
+            using var doc=JsonDocument.Parse(json);
+            string title=doc.RootElement[0].GetString()??"",url=doc.RootElement[1].GetString()??"";
+            // A data: URL holds the whole page.
+            if(url.StartsWith("data:",StringComparison.OrdinalIgnoreCase)&&url.Length>100)url=url[..100]+"...";
+            return(title.ReplaceLineEndings(" ").Trim(),url);
+        }
+        catch(Exception ex)when(!ct.IsCancellationRequested&&ex is InvalidOperationException or OperationCanceledException or TimeoutException or JsonException or IOException or System.Net.WebSockets.WebSocketException){return("","");}
+    }
+
     /// <summary>CSS selector for a snapshot reference (e12) or the selector itself.</summary>
     public static string ToSelector(string target)
     {

@@ -202,12 +202,20 @@ internal sealed record McpContent(string type,
     public static McpContent Png(byte[] png)=>new("image",data:Convert.ToBase64String(png),mimeType:"image/png");
 }
 internal sealed record McpResult(McpContent[] content);
-internal sealed record SessionOutput(string sessionId);
+internal sealed record SessionOutput(string sessionId,string url,string title);
 [JsonSerializable(typeof(RpcRequest))][JsonSerializable(typeof(RpcSuccess))][JsonSerializable(typeof(McpResult))][JsonSerializable(typeof(SessionOutput))][JsonSerializable(typeof(string))][JsonSerializable(typeof(CdpTab[]))]
 internal partial class RpcJsonContext:JsonSerializerContext{}
 
 internal static class McpServer
 {
+    // Clients show this text to the user, so links and names stay readable instead of \u0026 and the like.
+    private static readonly RpcJsonContext Readable=new(new JsonSerializerOptions{Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});
+    private static async Task<string> DescribeSessionAsync(GopageBrowser s)
+    {
+        var (title,url)=await PageInteraction.DescribePageAsync(s.Cdp);
+        return JsonSerializer.Serialize(new SessionOutput(s.Id,url,title),Readable.SessionOutput);
+    }
+
     public static async Task RunAsync()
     {
         await using var manager=new BrowserSessionManager();
@@ -267,15 +275,15 @@ internal static class McpServer
         switch(name)
         {
             case "browser_open":
-            {var browser=a.TryGetProperty("browser",out var b)?b.GetString():"chrome";var kind=browser switch{"edge"=>BrowserKind.Edge,"brave"=>BrowserKind.Brave,_=>BrowserKind.Chrome};AttachMode? mode=ReadString(a,"attach") switch{"never"=>AttachMode.Never,"always"=>AttachMode.Always,"auto"=>AttachMode.Auto,_=>null};var s=await mgr.OpenAsync(a.GetProperty("url").GetString()!,kind,a.TryGetProperty("headless",out var h)&&h.GetBoolean(),attach:mode,newTab:a.TryGetProperty("newTab",out var nt)&&nt.GetBoolean(),incognito:a.TryGetProperty("incognito",out var ig)&&ig.GetBoolean());text=JsonSerializer.Serialize(new SessionOutput(s.Id),RpcJsonContext.Default.SessionOutput);break;}
+            {var browser=a.TryGetProperty("browser",out var b)?b.GetString():"chrome";var kind=browser switch{"edge"=>BrowserKind.Edge,"brave"=>BrowserKind.Brave,_=>BrowserKind.Chrome};AttachMode? mode=ReadString(a,"attach") switch{"never"=>AttachMode.Never,"always"=>AttachMode.Always,"auto"=>AttachMode.Auto,_=>null};var s=await mgr.OpenAsync(a.GetProperty("url").GetString()!,kind,a.TryGetProperty("headless",out var h)&&h.GetBoolean(),attach:mode,newTab:a.TryGetProperty("newTab",out var nt)&&nt.GetBoolean(),incognito:a.TryGetProperty("incognito",out var ig)&&ig.GetBoolean());text=await DescribeSessionAsync(s);break;}
             case "browser_attach":
-            {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");var options=new BrowserAttachOptions(uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null,ReadString(a,"tabUrl"),ReadString(a,"tabTitle"),ReadString(a,"tabId"),a.TryGetProperty("reuseTab",out var rt)&&rt.GetBoolean(),Incognito:a.TryGetProperty("incognito",out var ig)&&ig.GetBoolean());var s=await mgr.AttachAsync(options);text=JsonSerializer.Serialize(new SessionOutput(s.Id),RpcJsonContext.Default.SessionOutput);break;}
+            {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");var options=new BrowserAttachOptions(uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null,ReadString(a,"tabUrl"),ReadString(a,"tabTitle"),ReadString(a,"tabId"),a.TryGetProperty("reuseTab",out var rt)&&rt.GetBoolean(),Incognito:a.TryGetProperty("incognito",out var ig)&&ig.GetBoolean());var s=await mgr.AttachAsync(options);text=await DescribeSessionAsync(s);break;}
             case "browser_list_tabs":
             {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");var tabs=await BrowserSessionManager.ListRunningTabsAsync(uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null);text=JsonSerializer.Serialize(tabs.ToArray(),RpcJsonContext.Default.CdpTabArray);break;}
             case "browser_close_tabs":
             {Uri? uri=null;if(a.TryGetProperty("cdpUrl",out var cu)&&!Uri.TryCreate(cu.GetString(),UriKind.Absolute,out uri))throw new ArgumentException("Invalid cdpUrl.");text=await BrowserSessionManager.CloseTabsAsync(a.GetProperty("tabIds").EnumerateArray().Select(i=>i.ToString()).ToArray(),uri,a.TryGetProperty("cdpPort",out var cp)?cp.GetInt32():null);break;}
             case "browser_navigate":
-            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);await s.Cdp.NavigateAsync(a.GetProperty("url").GetString()!);await s.Cdp.WaitForLoadAsync();text="Navigation complete";break;}
+            {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);await s.Cdp.NavigateAsync(a.GetProperty("url").GetString()!);await s.Cdp.WaitForLoadAsync();var (title,url)=await PageInteraction.DescribePageAsync(s.Cdp);text=url.Length==0?"Navigation complete":$"Opened {(title.Length>0?title+"\n":"")}{url}";break;}
             case "browser_eval":
             {var s=mgr.Get(a.GetProperty("sessionId").GetString()!);text=await s.Cdp.EvaluateAsync(a.GetProperty("script").GetString()!)??"null";break;}
             case "browser_screenshot":
@@ -290,6 +298,7 @@ internal static class McpServer
                     if(shot.Truncated)text+=$" The page is too long for one image: only the top {shot.CapturedHeight:0} CSS px are included. Use selector, browser_capture_elements, or scroll with browser_eval and take viewport screenshots for the rest.";
                 }
                 else{png=await PageCapture.ViewportAsync(s.Cdp);text="Screenshot of the visible area.";}
+                if((await PageInteraction.DescribePageAsync(s.Cdp)).Url is {Length:>0} shown)text+=$"\nPage: {shown}";
                 var path=ReadString(a,"path") is {Length:>0} wanted?Path.GetFullPath(wanted):null;
                 var fit=PageCapture.FitForModel(png);
                 // A model cannot take the full image; keep it on disk so nothing is lost.

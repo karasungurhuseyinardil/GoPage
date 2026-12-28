@@ -26,6 +26,16 @@ public sealed class BrowserSmokeTests
 
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task DescribesTheOpenPage()
+    {
+        await using var browser=await GopageBrowser.OpenAsync(new LaunchOptions(Browser:BrowserKind.Chrome,Headless:true,InitialUrl:"data:text/html;charset=utf-8,<title>Satış</title>"+new string('x',500)));
+        var (title,url)=await PageInteraction.DescribePageAsync(browser.Cdp);
+        Assert.Equal("Satış",title);
+        Assert.StartsWith("data:text/html",url);Assert.EndsWith("...",url);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task ClosesOnlyTheGivenTabs()
     {
         await using var browser=await GopageBrowser.OpenAsync(new LaunchOptions(Browser:BrowserKind.Chrome,Headless:true));
